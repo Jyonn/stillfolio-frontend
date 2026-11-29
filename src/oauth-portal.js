@@ -109,6 +109,7 @@ export async function renderOAuthPortal() {
   const status = app.querySelector('.oauth-status');
   let adminToken = mode === 'admin' ? sessionStorage.getItem(ADMIN_KEY) || '' : '';
   let adminEmail = '';
+  let adminEnrollment = false, adminChallenge = '';
   let admin, mfa, recovery, secret, consent, busy;
   let applications = [], grants = [];
 
@@ -148,6 +149,8 @@ export async function renderOAuthPortal() {
     admin = mfa = recovery = null;
     adminToken = '';
     applications = [];
+    adminEnrollment = false;
+    adminChallenge = '';
     sessionStorage.removeItem(ADMIN_KEY);
   }
 
@@ -174,11 +177,13 @@ export async function renderOAuthPortal() {
     }
     if (mode === 'admin' && !admin) {
       content.innerHTML = `<form class="oauth-form" data-form="admin-login">
-        <h2>管理员登录</h2>
-        <label>邮箱<input name="email" type="email" autocomplete="username" value="${escape(adminEmail)}" required></label>
-        <label>验证方式<select name="method"><option value="email">邮箱验证码</option><option value="totp">动态口令</option><option value="recovery">一次性恢复码</option></select></label>
-        <label>验证码<input name="code" autocomplete="one-time-code" maxlength="64" required></label>
-        <div class="oauth-actions">${button('send-code', '发送邮箱验证码')}<button class="primary">验证登录</button></div>
+        <h2>${adminChallenge ? '二次验证' : adminEnrollment ? '设置管理密码' : '管理员登录'}</h2>
+        ${adminChallenge ? '<p>输入验证器的动态口令，或使用一次性恢复码。</p>' : `<label>邮箱<input name="email" type="email" autocomplete="username" value="${escape(adminEmail)}" required></label>
+        <label>密码<input name="password" type="password" autocomplete="${adminEnrollment ? 'new-password' : 'current-password'}" ${adminEnrollment ? 'minlength="12"' : ''} maxlength="256" required></label>`}
+        ${adminEnrollment ? `<label>邮箱验证码<input name="email_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>${button('send-code', '发送邮箱验证码')}` : ''}
+        ${adminChallenge || adminEnrollment ? `<label>验证方式${adminEnrollment ? '（已绑定验证器时必填）' : ''}<select name="factor"><option value="totp">动态口令</option><option value="recovery">一次性恢复码</option></select></label>
+        <label>动态口令或恢复码<input name="code" autocomplete="one-time-code" maxlength="80" ${adminChallenge ? 'required' : ''}></label>` : ''}
+        <div class="oauth-actions"><button class="primary">${adminChallenge ? '验证并登录' : adminEnrollment ? '设置密码并登录' : '继续'}</button>${button('admin-login-mode', adminChallenge || adminEnrollment ? '返回登录' : '首次设置管理密码')}</div>
       </form>`;
       return;
     }
@@ -191,7 +196,7 @@ export async function renderOAuthPortal() {
       return;
     }
     const management = mode === 'admin'
-      ? `<div class="oauth-actions"><span>${escape(admin.email)} · ${admin.mfa_enabled ? '已启用两步验证' : '邮箱验证'}</span>
+      ? `<div class="oauth-actions"><span>${escape(admin.email)} · ${admin.mfa_enabled ? '已启用两步验证' : '密码登录'}</span>
         ${admin.mfa_enabled || mfa ? '' : button('setup-mfa', '开启两步验证')}${button('logout', '退出审批')}</div>
         ${mfa ? `<form class="oauth-form" data-form="mfa"><h2>添加到验证器</h2><canvas aria-label="验证器设置二维码"></canvas>
           <p>也可以手动输入密钥 <code>${escape(mfa.secret)}</code></p><label>验证器动态口令<input name="code" inputmode="numeric" pattern="[0-9]{6}" required></label><button class="primary">确认开启</button></form>` : ''}
@@ -246,8 +251,23 @@ export async function renderOAuthPortal() {
     const data = new FormData(event.target);
     run(async () => {
       if (event.target.dataset.form === 'admin-login') {
-        adminEmail = data.get('email').trim();
-        rememberAdmin(await request('POST', 'admin/session/', { email: adminEmail, method: data.get('method'), code: data.get('code').trim() }));
+        if (!adminChallenge) adminEmail = data.get('email').trim();
+        const email = adminEmail;
+        const payload = adminChallenge
+          ? { email, method: data.get('factor'), code: data.get('code'), challenge: adminChallenge }
+          : adminEnrollment
+            ? { email, method: 'enroll', password: data.get('password'), email_code: data.get('email_code'), factor_method: data.get('factor'), code: data.get('code') }
+            : { email, method: 'password', password: data.get('password') };
+        const result = await request('POST', 'admin/session/', payload);
+        if (result.mfa_required) {
+          adminChallenge = result.challenge;
+          render();
+          content.querySelector('[name=code]')?.focus();
+          return;
+        }
+        adminEnrollment = false;
+        adminChallenge = '';
+        rememberAdmin(result);
         render();
         await loadApplications();
       } else if (event.target.dataset.form === 'mfa') {
@@ -270,6 +290,12 @@ export async function renderOAuthPortal() {
     if (!control) return;
     run(async () => {
       const action = control.dataset.action;
+      if (action === 'admin-login-mode') {
+        adminEnrollment = !adminEnrollment && !adminChallenge;
+        adminChallenge = '';
+        render();
+        return;
+      }
       if (action === 'login') {
         await startSermoLogin({ returnTo: mode === 'consent' ? consentRoute : location.pathname });
         return;
@@ -286,7 +312,7 @@ export async function renderOAuthPortal() {
         if (!field.reportValidity()) return;
         adminEmail = field.value.trim();
         await request('POST', 'admin/email-code/', { email: adminEmail });
-        message('如果该邮箱可以使用邮件验证码登录，请查看收件箱。');
+        message('如果该账号尚未设置管理密码，请查看邮箱验证码。');
         return;
       }
       if (action === 'revoke') {
