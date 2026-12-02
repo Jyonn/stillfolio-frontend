@@ -16,7 +16,7 @@ const errors = {
   application_approval_required: '这个应用尚未获准创建分享。',
   application_changed: '应用配置已有更新，请刷新后重试。',
   admin_reauthentication_required: '请重新验证管理员身份后再修改审批。',
-  invalid_admin_login: '邮箱或验证码不正确。已开启两步验证时，请使用动态口令或恢复码。',
+  invalid_admin_login: '登录信息有误，请核对当前步骤的信息后重试。',
   admin_mail_unavailable: '暂时无法发送验证码邮件。',
   invalid_mfa_code: '动态口令不正确，请检查设备时间。',
   mfa_setup_expired: '设置已过期，请重新登录后再开启两步验证。',
