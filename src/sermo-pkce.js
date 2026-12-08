@@ -1,5 +1,7 @@
 export const SERMO_REDIRECT_URI = 'https://stillfolio.jyonn.space/auth/sermo/callback';
 export const SERMO_PENDING_KEY = 'stillfolio-sermo-pending-v1';
+const SERMO_SITE_PICKER = 'https://api.sermo.jyonn.space/oauth/start';
+const SERMO_LEGACY_AUTHORIZE = 'https://frienden.jyonn.space/oauth/authorize';
 const MAX_AGE = 300000;
 
 export class SermoFlowError extends Error {}
@@ -16,7 +18,9 @@ export function loginHintFromSearch(search) {
 }
 
 export function authorizeDestination(value, flow, loginHint = '') {
-  const url = new URL(validateAuthorizeUrl(value, flow));
+  const authorized = new URL(validateAuthorizeUrl(value, flow));
+  const url = new URL(SERMO_SITE_PICKER);
+  url.search = authorized.search;
   const hint = validLoginHint(loginHint);
   if (hint) url.searchParams.set('login_hint', hint);
   return url.href;
@@ -40,8 +44,9 @@ export function validateAuthorizeUrl(value, flow) {
   const url = new URL(value);
   const expected = {client_id: 'stillfolio', redirect_uri: SERMO_REDIRECT_URI, response_type: 'code',
     scope: 'profile phone vip', state: flow.state, code_challenge: flow.code_challenge, code_challenge_method: 'S256'};
-  if (url.origin !== 'https://frienden.jyonn.space' || url.pathname !== '/oauth/authorize' || url.username || url.password || url.hash
-      || [...url.searchParams.keys()].some(key => !(key in expected))
+  const endpoint = url.origin + url.pathname;
+  if (![SERMO_SITE_PICKER, SERMO_LEGACY_AUTHORIZE].includes(endpoint) || url.username || url.password || url.hash
+      || [...url.searchParams.keys()].some(key => !Object.hasOwn(expected, key))
       || Object.entries(expected).some(([key, value]) => url.searchParams.getAll(key).length !== 1 || url.searchParams.get(key) !== value)) {
     throw new SermoFlowError('授权地址与接入契约不符，请联系管理员');
   }

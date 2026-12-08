@@ -5,7 +5,7 @@ export async function startSermoLogin({returnTo = location.pathname, returnEdito
   const body = await prepareSermoFlow(sessionStorage, {returnTo, returnEditor, loginHint});
   try {
     const response = await fetch(apiUrl('/api/v1/auth/sermo/start'), {
-      method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+      method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...body, site_picker: true}), signal: AbortSignal.timeout(15000),
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.detail || '无法开始 Sermo 登录，请稍后重试');

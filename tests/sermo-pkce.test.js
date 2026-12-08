@@ -21,7 +21,8 @@ test('hint is appended only after strict authorization validation and never sent
   assert.equal(flow.loginHint, undefined);
   const url = `https://frienden.jyonn.space/oauth/authorize?${new URLSearchParams({...flow, client_id: 'stillfolio', response_type: 'code', scope: 'profile phone vip', code_challenge_method: 'S256'})}`;
   assert.equal(new URL(authorizeDestination(url, flow, 'wzry:54')).searchParams.get('login_hint'), 'wzry:54');
-  assert.equal(authorizeDestination(url, flow, 'invalid'), url);
+  assert.equal(authorizeDestination(url, flow, 'invalid'),
+    url.replace('https://frienden.jyonn.space/oauth/authorize', 'https://api.sermo.jyonn.space/oauth/start'));
   assert.throws(() => authorizeDestination(url + '&login_hint=wzry:54', flow, 'wzry:54'));
   assert.throws(() => authorizeDestination(url.replace('frienden.jyonn.space', 'evil.example'), flow, 'wzry:54'));
   const result = consumeSermoCallback(`?state=${flow.state}&error=access_denied`, storage);
@@ -97,6 +98,10 @@ test('authorization URL must exactly match host, redirect, scope, state and S256
   const params = new URLSearchParams({...flow, client_id: 'stillfolio', response_type: 'code', scope: 'profile phone vip', code_challenge_method: 'S256'});
   const url = `https://frienden.jyonn.space/oauth/authorize?${params}`;
   assert.equal(validateAuthorizeUrl(url, flow), url);
+  const picker = `https://api.sermo.jyonn.space/oauth/start?${params}`;
+  assert.equal(validateAuthorizeUrl(picker, flow), picker);
+  assert.throws(() => validateAuthorizeUrl(picker + '&mode=auto', flow));
+  assert.throws(() => validateAuthorizeUrl(picker.replace('/oauth/start', '/oauth/authorize'), flow));
   assert.throws(() => validateAuthorizeUrl(url.replace('frienden.jyonn.space', 'sermo.jyonn.space'), flow));
   for (const [key, value] of [['redirect_uri', SERMO_REDIRECT_URI + '/'], ['code_challenge_method', 'plain'], ['state', 'other'], ['scope', 'profile']]) {
     const changed = new URL(url); changed.searchParams.set(key, value);

@@ -18,18 +18,21 @@ test('direct login uses existing backend request and fresh PKCE after failure, p
     assert.equal(path, '/api/v1/auth/sermo/start');
     assert.equal(options.credentials, 'include');
     first = JSON.parse(options.body);
-    assert.deepEqual(Object.keys(first).sort(), ['code_challenge', 'redirect_uri', 'state']);
+    assert.deepEqual(Object.keys(first).sort(), ['code_challenge', 'redirect_uri', 'site_picker', 'state']);
+    assert.equal(first.site_picker, true);
     throw new TypeError('offline');
   };
   await assert.rejects(startSermoLogin({loginHint: 'wzry:54', returnTo: '/', returnEditor: true}));
   assert.equal(values.has(SERMO_PENDING_KEY), false);
   assert.equal(destination, undefined);
   globalThis.fetch = async (_path, options) => {
-    const flow = JSON.parse(options.body);
+    const {site_picker, ...flow} = JSON.parse(options.body);
+    assert.equal(site_picker, true);
     assert.notEqual(flow.state, first.state);
     return {ok: true, json: async () => ({authorize_url: `https://frienden.jyonn.space/oauth/authorize?${new URLSearchParams({...flow, client_id: 'stillfolio', response_type: 'code', scope: 'profile phone vip', code_challenge_method: 'S256'})}`})};
   };
   await startSermoLogin({loginHint: 'wzry:54', returnTo: '/', returnEditor: true});
+  assert.equal(new URL(destination).origin + new URL(destination).pathname, 'https://api.sermo.jyonn.space/oauth/start');
   assert.equal(new URL(destination).searchParams.get('login_hint'), 'wzry:54');
   assert.equal(JSON.parse(values.get(SERMO_PENDING_KEY)).returnEditor, true);
   assert.equal(values.get('existing-session'), 'untouched');
