@@ -27,6 +27,19 @@ if (BUILD) {
       ? (url.pathname === '/' || url.pathname === '/index.html' ? '/' : '')
       : url.pathname;
     if (!shellFiles.has(shellPath)) return;
+    if (request.mode === 'navigate') {
+      event.respondWith((async () => {
+        let response;
+        try {
+          response = await fetch(request, { cache: 'no-cache', signal: AbortSignal.timeout(4500) });
+          if (response.ok) return response;
+        } catch { /* Use the installed release when the network is unavailable. */ }
+        // Keep the offline HTML paired with the assets installed by this worker.
+        const cache = await caches.open(CACHE_NAME);
+        return await cache.match(shellPath) || response || Response.error();
+      })());
+      return;
+    }
     event.respondWith(caches.open(CACHE_NAME).then(cache =>
       cache.match(shellPath).then(cached => cached || fetch(request)),
     ));
