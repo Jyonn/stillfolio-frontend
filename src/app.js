@@ -104,24 +104,23 @@ app.innerHTML = `
           <div class="carousel-slide active-slide">
             <div class="artboard-frame">
               <article class="artboard is-empty">
-        <div class="technical">
-          <div class="display-slot technical-item slot-top-left"></div>
-          <div class="display-slot technical-item technical-settings slot-top-right"></div>
-        </div>
-        <div class="photo-stage">
-          <img class="photo" alt="当前照片" draggable="false" />
-          <span class="crop-hint" hidden>上下拖动调整取景</span>
-          <button class="empty" type="button" aria-label="导入本地照片">
-            <span class="empty-inner"><span class="empty-mark" aria-hidden="true">＋</span><strong>导入照片</strong><small>选择或拖入 JPEG、PNG、WebP、HEIC</small></span>
-          </button>
-          </div>
-        </div>
-        <div class="caption">
-          <p class="place">选择一张照片</p>
-          <p class="coordinates">照片不会离开你的设备</p>
-        </div>
-        <div class="display-slot corner-slot slot-bottom-left">PHOTO ARCHIVE</div>
-        <div class="display-slot corner-slot slot-bottom-right"></div>
+                <div class="technical">
+                  <div class="display-slot technical-item slot-top-left"></div>
+                  <div class="display-slot technical-item technical-settings slot-top-right"></div>
+                </div>
+                <div class="photo-stage">
+                  <img class="photo" alt="当前照片" draggable="false" />
+                  <span class="crop-hint" hidden>上下拖动调整取景</span>
+                  <button class="empty" type="button" aria-label="导入本地照片">
+                    <span class="empty-inner"><span class="empty-mark" aria-hidden="true">＋</span><strong>导入照片</strong><small>选择或拖入 JPEG、PNG、WebP、HEIC</small></span>
+                  </button>
+                </div>
+                <div class="caption">
+                  <p class="place">选择一张照片</p>
+                  <p class="coordinates">照片不会离开你的设备</p>
+                </div>
+                <div class="display-slot corner-slot slot-bottom-left">PHOTO ARCHIVE</div>
+                <div class="display-slot corner-slot slot-bottom-right"></div>
               </article>
             </div>
           </div>
