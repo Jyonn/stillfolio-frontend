@@ -1,5 +1,5 @@
 import { createCollection as makeCollection, loadCollectionState, saveCollectionState } from '../collections.js';
-import { loadAsset, loadAssets, loadPhotos, photoId, removeAsset, removePhoto, saveAsset, savePhoto } from '../storage.js';
+import { loadAsset, loadAssets, loadPhotos, photoId, removeAsset, removePhoto, removePhotos, saveAsset, savePhoto } from '../storage.js';
 
 const PROFILE_KEY = 'stillfolio-local-profile-v1';
 
@@ -60,4 +60,4 @@ export const localRepositories = {
 export const createCollection = (...args) => localRepositories.collections.create(...args);
 export const loadCollections = (...args) => localRepositories.collections.load(...args);
 export const saveCollections = (...args) => localRepositories.collections.save(...args);
-export { loadAsset, loadAssets, loadPhotos, photoId, removeAsset, removePhoto, saveAsset, savePhoto };
+export { loadAsset, loadAssets, loadPhotos, photoId, removeAsset, removePhoto, removePhotos, saveAsset, savePhoto };

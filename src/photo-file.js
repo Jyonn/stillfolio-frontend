@@ -19,3 +19,16 @@ export async function independentPhotoFile(source, timeout = 30000) {
     throw error;
   } finally { clearTimeout(timer); }
 }
+
+export function isHeic(file) {
+  return /\.(heic|heif)$/i.test(file.name || '') || /image\/(heic|heif)/i.test(file.type);
+}
+
+export async function createPhotoPreview(blob, name = blob.name) {
+  if (!isHeic({ name, type: blob.type })) return blob;
+  const { default: heic2any } = await import('heic2any');
+  const result = await heic2any({ blob, toType: 'image/jpeg', quality: 0.94 });
+  const preview = Array.isArray(result) ? result[0] : result;
+  if (!(preview instanceof Blob)) throw new Error('无法读取 HEIC 照片');
+  return preview;
+}

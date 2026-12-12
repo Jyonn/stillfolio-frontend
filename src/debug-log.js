@@ -1,6 +1,7 @@
 import './debug-log.css';
 
 const KEY = 'stillfolio-debug-log-v1';
+const enabled = import.meta.env.DEV || new URLSearchParams(location.search).get('debug') === '1';
 let lines = [];
 try { lines = JSON.parse(sessionStorage.getItem(KEY) || '[]').filter(line => typeof line === 'string').slice(-300); } catch {}
 let output;
@@ -17,6 +18,7 @@ export function debugFile(file) {
   return result;
 }
 export function debugLog(event, details = {}) {
+  if (!enabled) return;
   // Callers supply only timings, counts, states and sanitized paths; never payloads.
   lines.push(`${new Date().toISOString()} ${event} ${JSON.stringify(details)}`);
   lines = lines.slice(-300);
@@ -88,8 +90,10 @@ function mount() {
   panel.addEventListener('keydown', event => { if (event.key === 'Escape') { panel.hidden = true; button.focus(); } });
   debugLog('页面启动');
 }
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once: true});
-else mount();
+if (enabled) {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once: true});
+  else mount();
+}
 window.addEventListener('unhandledrejection', event => debugLog('未处理异常', debugError(event.reason)));
 window.addEventListener('error', event => { if (event.error) debugLog('脚本异常', {...debugError(event.error), line: event.lineno}); });
 window.addEventListener('online', () => debugLog('网络恢复'));

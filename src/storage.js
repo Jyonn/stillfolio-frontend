@@ -1,6 +1,6 @@
 import { debugLog, debugId, debugError, debugFile } from './debug-log.js';
 const DB_NAME = 'jyonn-photo-archive';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE = 'photos';
 const ASSET_STORE = 'assets';
 
@@ -9,12 +9,24 @@ function openDatabase() {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
-      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
+      const photos = db.objectStoreNames.contains(STORE)
+        ? request.transaction.objectStore(STORE)
+        : db.createObjectStore(STORE, { keyPath: 'id' });
+      if (!photos.indexNames.contains('collectionId')) photos.createIndex('collectionId', 'collectionId');
       if (!db.objectStoreNames.contains(ASSET_STORE)) db.createObjectStore(ASSET_STORE, { keyPath: 'id' });
     };
-    request.onsuccess = () => resolve(request.result);
+    let blocked = false;
+    request.onsuccess = () => {
+      const database = request.result;
+      database.onversionchange = () => database.close();
+      if (blocked) database.close();
+      else resolve(database);
+    };
     request.onerror = () => reject(request.error);
-    request.onblocked = () => debugLog('IndexedDB 打开被阻塞');
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error('其他标签页正在使用旧版相册，请关闭后重试。'));
+    };
   });
 }
 
@@ -45,6 +57,7 @@ export async function savePhoto(item) {
     id: item.id,
     collectionId: item.collectionId,
     file: item.file,
+    thumbnail: item.thumbnail || null,
     width: item.width,
     height: item.height,
     exif: item.exif,
@@ -70,14 +83,19 @@ export async function savePhoto(item) {
 }
 
 export async function removePhoto(id) {
-  await transaction('readwrite', store => store.delete(id));
+  return removePhotos([id]);
 }
 
-export async function loadPhotos() {
+export async function removePhotos(ids) {
+  await transaction('readwrite', store => ids.forEach(id => store.delete(id)));
+}
+
+export async function loadPhotos(collectionId) {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, 'readonly');
-    const request = tx.objectStore(STORE).getAll();
+    const store = tx.objectStore(STORE);
+    const request = collectionId === undefined ? store.getAll() : store.index('collectionId').getAll(collectionId);
     request.onsuccess = () => resolve(request.result.sort((a, b) => a.createdAt - b.createdAt));
     request.onerror = () => reject(request.error);
     tx.oncomplete = () => db.close();

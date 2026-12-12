@@ -784,7 +784,7 @@ button, a, [role="button"] { touch-action: manipulation; }
   position: absolute;
   inset: -7%;
   border-radius: inherit;
-  background-image: url('https://sermo.jyonn.space/assets/avatars/v2/avatar-sheet-6x6.png');
+  background-image: url('./assets/avatar-sheet.webp');
   background-size: 600% 600%;
   background-position: calc(var(--avatar-column, 0) * 20%) calc(var(--avatar-row, 0) * 20%);
   background-repeat: no-repeat;

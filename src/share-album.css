@@ -38,3 +38,46 @@
   .album-heading h1 { font-size: 1rem; }
   .album-heading p { font-size: .6rem; max-height: 3.4em; overflow: auto; }
 }
+
+.shared-album {
+  background: #e8e4da;
+  color: #252620;
+  padding-inline: clamp(.75rem, 3vw, 3rem);
+}
+.album-heading h1 {
+  font-size: clamp(1.3rem, 3.2vw, 2.4rem);
+  line-height: 1.3;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.album-heading p { font-size: .86rem; color: #625c50; white-space: pre-line; }
+.album-author { font-size: .78rem; color: #625c50; }
+.shared-album .album-navigation { gap: .5rem; padding-top: .55rem; }
+.shared-album .album-navigation[hidden] { display: none; }
+.shared-album .album-navigation > button {
+  width: 44px;
+  height: 44px;
+  border-radius: 4px;
+}
+.shared-album .album-navigation > button:disabled { opacity: .35; }
+.album-counter { min-width: 4rem; font-size: .82rem; color: #625c50; }
+.album-feedback { min-height: 1.6rem; display: flex; gap: .6rem; align-items: center; justify-content: center; }
+.album-status { font-size: .82rem; color: #625c50; }
+.album-retry,
+.shared-error button {
+  min-height: 38px;
+  border: 1px solid #aa8d7b;
+  padding: .3rem .75rem;
+  background: #f5f0e6;
+  color: #884731;
+  cursor: pointer;
+}
+.shared-error h1 { margin: .75rem 0 0; font: 600 1.65rem/1.4 "Noto Serif SC", "Songti SC", serif; }
+.shared-error p { margin: .4rem 0; font-size: .95rem; }
+.shared-error > div { display: flex; gap: 1rem; align-items: center; }
+.shared-error > div a { margin: 0; }
+@media (max-width: 860px) {
+  .album-heading { padding-inline: .3rem; }
+  .album-heading img { width: 7rem; height: 2.35rem; object-fit: cover; }
+  .album-heading p { max-height: 4.9em; }
+}

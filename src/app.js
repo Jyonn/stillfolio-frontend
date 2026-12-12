@@ -1,10 +1,11 @@
 import './style.css';
+import './workspace.css';
 import './sermo.css';
 import {startSermoLogin} from './sermo-login.js';
 import { debugLog, debugError } from './debug-log.js';
-import { independentPhotoFile } from './photo-file.js';
+import { createPhotoPreview as createPreview, independentPhotoFile, isHeic } from './photo-file.js';
 import { parseExif } from './exif.js';
-import { createCollection, loadAsset, loadAssets, loadCollections, loadPhotos, localRepositories, photoId, removeAsset, removePhoto, saveAsset, saveCollections, savePhoto } from './repositories/local.js';
+import { createCollection, loadAsset, loadAssets, loadCollections, loadPhotos, localRepositories, photoId, removeAsset, removePhoto, removePhotos, saveAsset, saveCollections, savePhoto } from './repositories/local.js';
 import { cloudAccountRepository } from './repositories/cloud.js';
 import { cloudSyncRepository } from './repositories/sync.js';
 import { publishAlbum, restoreAlbumCopy } from './repositories/publication.js';
@@ -15,6 +16,7 @@ import { applyPhotoOrder } from './photo-order.js';
 import { cloneDisplaySettings, DEFAULT_DISPLAY_SETTINGS, PROPERTY_LABELS, SLOT_KEYS, slotData } from './display-settings.js';
 import brandLogoUrl from './assets/stillfolio-logo.svg?url';
 import QRCode from 'qrcode';
+import { createReadonlyCanvas, layoutReadonlyCanvas } from './readonly-canvas.js';
 import { logoMarkup, prepareShareQr, shareQrUrl } from './logo-display.js';
 
 const logoUrl = brandLogoUrl;
@@ -64,7 +66,8 @@ window.stillfolioInspectPhotos = async () => {
 let current = 0;
 let archiveLoadRevision = 0;
 let collectionCoverRevision = 0;
-let collectionCoverUrls = [];
+const collectionCovers = new Map();
+let collectionStats = new Map();
 
 function cloudIconMarkup() {
   return `<svg class="sync-cloud-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.2 18h10.1a4.2 4.2 0 0 0 .7-8.3A6.1 6.1 0 0 0 6.5 8.2 4.9 4.9 0 0 0 7.2 18Z"/></svg>
@@ -84,9 +87,12 @@ app.innerHTML = `
           </button>
         </div>
       </header>
-      <div class="mobile-library-title"><p>PHOTO FOLIOS</p><h1>作品集</h1></div>
-      <div class="mobile-collection-list" role="listbox" aria-label="选择作品集"></div>
-      <button class="mobile-collection-new" type="button"><span>＋</span> 新建作品集</button>
+      <div class="mobile-library-title">
+        <div><h1>我的作品集</h1><p class="library-count"></p></div>
+        <button class="mobile-collection-new" type="button">＋ 新建</button>
+      </div>
+      <label class="library-search"><span class="visually-hidden">搜索作品集</span><input type="search" data-album-search placeholder="搜索作品集"></label>
+      <div class="mobile-collection-list" aria-label="作品集"></div>
     </section>
     <section class="artboard-wrap" aria-label="照片画布">
       <button class="mobile-library-back" type="button" aria-label="返回作品集" title="返回作品集"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
@@ -97,7 +103,7 @@ app.innerHTML = `
         <div class="carousel-track">
           <div class="carousel-slide active-slide">
             <div class="artboard-frame">
-              <article class="artboard">
+              <article class="artboard is-empty">
         <div class="technical">
           <div class="display-slot technical-item slot-top-left"></div>
           <div class="display-slot technical-item technical-settings slot-top-right"></div>
@@ -105,8 +111,9 @@ app.innerHTML = `
         <div class="photo-stage">
           <img class="photo" alt="当前照片" draggable="false" />
           <span class="crop-hint" hidden>上下拖动调整取景</span>
-          <div class="empty" role="button" tabindex="0" aria-label="选择本地照片">
-            <div class="empty-inner"><span class="empty-mark">＋</span><div class="empty-copy">Drop photographs here</div></div>
+          <button class="empty" type="button" aria-label="导入本地照片">
+            <span class="empty-inner"><span class="empty-mark" aria-hidden="true">＋</span><strong>导入照片</strong><small>选择或拖入 JPEG、PNG、WebP、HEIC</small></span>
+          </button>
           </div>
         </div>
         <div class="caption">
@@ -136,40 +143,42 @@ app.innerHTML = `
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 10v6M12 7.5h.01"/></svg>
       </button>
       <aside class="canvas-info-panel" aria-hidden="true" aria-label="照片信息">
-        <header><span>Photograph details</span><button class="canvas-info-close" type="button" aria-label="关闭照片信息">×</button></header>
+        <header><span>照片信息</span><button class="canvas-info-close" type="button" aria-label="关闭照片信息">×</button></header>
         <div class="meta"></div>
       </aside>
-      <aside class="canvas-sync-panel" aria-hidden="true" aria-label="云端副本">
+      <div class="photo-browser" hidden>
+        <div class="photo-browser-label">
+          <button type="button" class="photo-prev" aria-label="上一张">←</button>
+          <output class="photo-position" aria-live="polite"></output>
+          <button type="button" class="photo-next" aria-label="下一张">→</button>
+        </div>
+        <nav class="folio-nav" aria-label="切换照片"></nav>
+      </div>
+    </section>
+    <aside class="canvas-sync-panel" aria-hidden="true" aria-label="云端副本">
         <header><span>云端副本</span><button class="canvas-sync-close" type="button" aria-label="关闭同步状态">×</button></header>
         <div class="sync-status-body"></div>
-      </aside>
-      <nav class="folio-nav" aria-label="照片切换" hidden></nav>
-    </section>
+    </aside>
     <aside class="panel">
       <div class="panel-topline">
         <a class="product-brand" href="/" aria-label="留幅 STILLFOLIO 首页"><img src="${brandLogoUrl}" alt="留幅 STILLFOLIO"></a>
       </div>
-      <div class="actions">
+      <div class="actions" role="group" aria-label="作品集操作">
         <button class="select icon-button" type="button" aria-label="选择照片" title="选择照片">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v12H4zM6.5 15l2.8-3 2.1 2 2.6-3M8 9.5h.01M18 5v6M15 8h6"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v12H4zM6.5 15l2.8-3 2.1 2 2.6-3M8 9.5h.01M18 5v6M15 8h6"/></svg><span class="action-label">导入</span>
         </button>
         <button class="customize icon-button secondary-icon" type="button" aria-label="自定义展示" title="自定义展示">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2m4 0h10M14 4v6M10 14v6"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2m4 0h10M14 4v6M10 14v6"/></svg><span class="action-label">排版</span>
         </button>
         <button class="collection-sort icon-button secondary-icon" type="button" aria-label="照片排序" title="照片排序" disabled>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h5v5H4zM15 4h5v5h-5zM4 15h5v5H4zM15 15h5v5h-5zM11 6h2m-1-1 1 1-1 1M13 18h-2m1-1-1 1 1 1"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h5v5H4zM15 4h5v5h-5zM4 15h5v5H4zM15 15h5v5h-5zM11 6h2m-1-1 1 1-1 1M13 18h-2m1-1-1 1 1 1"/></svg><span class="action-label">排序</span>
         </button>
-        <button class="collection-sync icon-button secondary-icon" type="button" aria-label="同步当前作品集" title="同步当前作品集" aria-expanded="false">
-          <svg class="collection-sync-cloud" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.2 18h10.1a4.2 4.2 0 0 0 .7-8.3A6.1 6.1 0 0 0 6.5 8.2 4.9 4.9 0 0 0 7.2 18Z"/><path class="collection-sync-upload" d="m9 13 3-3 3 3M12 10v6"/></svg>
-          <svg class="collection-sync-state collection-sync-spinner" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.35-5.65"/><path d="M17 3.8h3.2V7"/></svg>
-          <svg class="collection-sync-state collection-sync-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m7.5 12.5 3 3 6-7"/></svg>
-        </button>
-        <button class="collection-share icon-button secondary-icon" type="button" aria-label="分享当前作品集" title="分享当前作品集" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="12" r="2.2"/><circle cx="17" cy="6" r="2.2"/><circle cx="17" cy="18" r="2.2"/><path d="m9 11 6-3.7M9 13l6 3.7"/></svg>
+        <button class="collection-share icon-button secondary-icon" type="button" aria-label="分享当前作品集" title="分享当前作品集" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="12" r="2.2"/><circle cx="17" cy="6" r="2.2"/><circle cx="17" cy="18" r="2.2"/><path d="m9 11 6-3.7M9 13l6 3.7"/></svg><span class="action-label">分享</span>
         </button>
         <div class="export-split">
           <button class="export-run" type="button" aria-label="导出照片" title="导出照片" aria-haspopup="menu" aria-expanded="false" disabled>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0 4.5-4.5M12 16l-4.5-4.5M5 20h14"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0 4.5-4.5M12 16l-4.5-4.5M5 20h14"/></svg><span class="action-label">导出</span>
           </button>
           <div class="export-menu" role="menu" aria-hidden="true">
             <button class="export-option" type="button" role="menuitem" data-export="current"><span>当前照片</span><small>PNG</small></button>
@@ -177,17 +186,9 @@ app.innerHTML = `
           </div>
         </div>
       </div>
-      <p class="rail-label">YOUR COLLECTIONS</p>
-      <div class="collection-heading">
-        <button class="collection-trigger" type="button" aria-haspopup="true" aria-expanded="false">
-          <h1 class="collection-name">光抵达的地方</h1>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-        </button>
-        <div class="collection-menu" aria-hidden="true">
-          <div class="collection-list" role="listbox" aria-label="选择作品集"></div>
-          <div class="collection-actions"><button class="collection-new" type="button">＋ 新建作品集</button></div>
-        </div>
-      </div>
+      <div class="library-rail-title"><h2>我的作品集</h2><button class="collection-new" type="button" aria-label="新建作品集" title="新建作品集">＋</button></div>
+      <label class="library-search"><span class="visually-hidden">搜索作品集</span><input type="search" data-album-search placeholder="搜索作品集"></label>
+      <div class="collection-list" aria-label="作品集"></div>
       <div class="rail-account-row">
         <button class="rail-user user-profile-trigger" type="button" aria-label="打开用户设置">
           <span class="user-menu user-avatar avatar-sprite" aria-hidden="true"></span>
@@ -197,11 +198,12 @@ app.innerHTML = `
       </div>
       <input class="picker" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple hidden />
     </aside>
+    <p class="workspace-status" role="status" aria-live="polite" hidden></p>
   </main>
   <div class="collection-modal" aria-hidden="true">
     <div class="collection-modal-backdrop"></div>
     <section class="collection-dialog" role="dialog" aria-modal="true" aria-labelledby="collection-dialog-title">
-      <p class="eyebrow">PHOTO FOLIO</p>
+
       <h2 id="collection-dialog-title">新建作品集</h2>
       <form class="collection-form">
         <label for="collection-input">作品集名称</label>
@@ -214,8 +216,9 @@ app.innerHTML = `
   <div class="collection-settings-modal" aria-hidden="true">
     <div class="collection-settings-backdrop"></div>
     <section class="collection-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="collection-settings-title">
-      <header><div><p class="eyebrow">PHOTO FOLIO</p><h2 id="collection-settings-title">作品集设置</h2></div><button class="collection-settings-close" type="button" aria-label="关闭作品集设置">×</button></header>
+      <header><div><h2 id="collection-settings-title">作品集设置</h2></div><button class="collection-settings-close" type="button" aria-label="关闭作品集设置">×</button></header>
       <div class="collection-settings-actions">
+        <button class="collection-set-cover" type="button"><span>将当前照片设为封面</span></button>
         <button class="collection-rename-action" type="button"><span>作品集信息</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
         <button class="collection-delete-action" type="button"><span>删除作品集</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
       </div>
@@ -230,7 +233,7 @@ app.innerHTML = `
   <div class="collection-delete-modal" aria-hidden="true">
     <div class="collection-delete-backdrop"></div>
     <section class="delete-dialog" role="alertdialog" aria-modal="true" aria-labelledby="collection-delete-title" aria-describedby="collection-delete-copy">
-      <p class="eyebrow">DELETE PHOTO FOLIO</p>
+
       <h2 id="collection-delete-title">删除这个作品集？</h2>
       <p id="collection-delete-copy">作品集中的照片、编辑信息与候选库都会被删除，此操作无法撤销。</p>
       <div class="delete-dialog-actions"><button class="collection-delete-cancel" type="button">取消</button><button class="collection-delete-confirm" type="button">确认删除</button></div>
@@ -240,13 +243,25 @@ app.innerHTML = `
     <div class="display-modal-backdrop"></div>
     <section class="display-dialog" role="dialog" aria-modal="true" aria-labelledby="display-dialog-title">
       <header class="display-dialog-header">
-        <div><p class="eyebrow">Display template</p><h2 id="display-dialog-title">自定义展示</h2></div>
+        <div><h2 id="display-dialog-title">相册排版</h2></div>
         <button class="display-modal-close" type="button" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </header>
-      <div class="display-settings-list"></div>
+      <div class="layout-body">
+        <figure class="layout-preview" aria-label="导出预览" hidden>
+          <div class="layout-preview-canvas"></div>
+          <figcaption>导出预览</figcaption>
+        </figure>
+        <div class="layout-settings">
+          <section class="layout-presets" aria-label="排版模板">
+            <h3>排版模板</h3>
+            <div><button type="button" data-layout-preset="classic">拍摄参数</button><button type="button" data-layout-preset="clean">纯照片</button><button type="button" data-layout-preset="story">带拍摄日期</button></div>
+          </section>
+          <div class="display-settings-list"></div>
+        </div>
+      </div>
       <footer class="display-dialog-footer">
         <button class="display-cancel" type="button">取消</button>
-        <button class="display-apply" type="button">应用展示模板</button>
+        <button class="display-apply" type="button">应用排版</button>
       </footer>
     </section>
   </div>
@@ -254,7 +269,7 @@ app.innerHTML = `
     <div class="user-modal-backdrop"></div>
     <section class="user-dialog" role="dialog" aria-modal="true" aria-labelledby="user-dialog-title">
       <header class="display-dialog-header">
-        <div><p class="eyebrow">Profile</p><h2 id="user-dialog-title">用户设置</h2></div>
+        <div><h2 id="user-dialog-title">用户设置</h2></div>
         <button class="user-modal-close display-modal-close" type="button" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </header>
       <div class="user-settings">
@@ -342,7 +357,7 @@ app.innerHTML = `
   <div class="delete-modal" aria-hidden="true">
     <div class="delete-modal-backdrop"></div>
     <section class="delete-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-copy">
-      <p class="eyebrow">Remove photograph</p>
+
       <h2 id="delete-dialog-title">删除这张照片？</h2>
       <p id="delete-dialog-copy">照片及其编辑信息会从本地作品集中移除。</p>
       <div class="delete-dialog-actions"><button class="delete-modal-cancel" type="button">取消</button><button class="delete-modal-confirm" type="button">确认删除</button></div>
@@ -351,24 +366,23 @@ app.innerHTML = `
   <div class="sync-confirm-modal" aria-hidden="true">
     <div class="sync-confirm-backdrop"></div>
     <section class="delete-dialog sync-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sync-confirm-title" aria-describedby="sync-confirm-copy">
-      <p class="eyebrow">Cloud collection</p>
       <h2 id="sync-confirm-title">发布作品集？</h2>
-      <p id="sync-confirm-copy">以当前本机内容创建或更新公开的只读副本。更新后，公开链接只展示当前本机相册中的照片。</p>
+      <p id="sync-confirm-copy"></p>
       <div class="delete-dialog-actions"><button class="sync-confirm-cancel" type="button">取消</button><button class="sync-confirm-submit" type="button">发布</button></div>
     </section>
   </div>
   <div class="share-modal" aria-hidden="true">
     <div class="share-modal-backdrop"></div>
     <section class="share-dialog" role="dialog" aria-modal="true" aria-labelledby="share-dialog-title">
-      <header><div><p class="eyebrow">Share portfolio</p><h2 id="share-dialog-title">分享作品集</h2></div><button class="share-modal-close" type="button" aria-label="关闭">×</button></header>
+      <header><div><h2 id="share-dialog-title">分享作品集</h2></div><button class="share-modal-close" type="button" aria-label="关闭">×</button></header>
       <div class="share-content">
         <canvas class="share-qr" width="220" height="220" aria-label="作品集分享二维码"></canvas>
-        <div class="share-copy"><strong class="share-collection-name"></strong><p>扫码或复制链接，即可打开已发布的只读作品集。</p><div class="share-link-row"><input class="share-link" type="text" readonly aria-label="分享链接"><button class="share-copy-button" type="button">复制链接</button></div><p><button class="share-publish-again" type="button">发布本机更新</button></p></div>
+        <div class="share-copy"><strong class="share-collection-name"></strong><p>扫码或复制链接，即可打开已发布的只读作品集。</p><div class="share-link-row"><input class="share-link" type="text" readonly aria-label="分享链接"><button class="share-copy-button" type="button">复制链接</button></div><p><a class="share-preview" target="_blank" rel="noopener">查看分享页 ↗</a><button class="share-publish-again" type="button">发布本机更新</button></p></div>
       </div>
     </section>
   </div>`;
 
-const el = Object.fromEntries(['photo','empty','place','coordinates','meta','picker','select','customize','collection-sync','collection-share','user-menu','mobile-user-menu','mobile-library-back','mobile-collection-list','mobile-collection-new','carousel-viewport','carousel-track','folio-nav','technical','export-run','export-menu','delete-current','canvas-lock','canvas-info','canvas-info-panel','canvas-info-close','canvas-sync-panel','canvas-sync-close','sync-status-body','amap-key','opencage-key','service-key-amap','service-key-opencage','crop-hint','crop-mode-control','display-modal','display-settings-list','display-modal-close','display-cancel','display-apply','user-modal','user-modal-close','user-settings-home','avatar-grid','current-avatar-upload','custom-avatar-input','custom-logo-upload','custom-logo-input','logo-library','user-done','info-modal','info-modal-close','info-form','delete-modal','delete-modal-cancel','delete-modal-confirm','sync-confirm-modal','sync-confirm-cancel','sync-confirm-submit','share-modal','share-modal-close','share-qr','share-link','share-copy-button','collection-modal','collection-settings-trigger','collection-settings-modal','collection-settings-close','collection-rename-action','collection-delete-action','collection-delete-modal','collection-delete-cancel','collection-delete-confirm','collection-trigger','collection-name','workspace-collection-name','collection-menu','collection-list','collection-form','collection-input','collection-form-cancel','collection-new'].map(c => [c, document.querySelector(`.${c}`)]));
+const el = Object.fromEntries(['photo','empty','place','coordinates','meta','picker','select','customize','collection-share','user-menu','mobile-user-menu','mobile-library-back','mobile-collection-list','mobile-collection-new','carousel-viewport','carousel-track','folio-nav','technical','export-run','export-menu','delete-current','canvas-lock','canvas-info','canvas-info-panel','canvas-info-close','canvas-sync-panel','canvas-sync-close','sync-status-body','amap-key','opencage-key','service-key-amap','service-key-opencage','crop-hint','crop-mode-control','display-modal','display-settings-list','display-modal-close','display-cancel','display-apply','user-modal','user-modal-close','user-settings-home','avatar-grid','current-avatar-upload','custom-avatar-input','custom-logo-upload','custom-logo-input','logo-library','user-done','info-modal','info-modal-close','info-form','delete-modal','delete-modal-cancel','delete-modal-confirm','sync-confirm-modal','sync-confirm-cancel','sync-confirm-submit','share-modal','share-modal-close','share-qr','share-link','share-copy-button','collection-modal','collection-settings-trigger','collection-settings-modal','collection-settings-close','collection-rename-action','collection-delete-action','collection-delete-modal','collection-delete-cancel','collection-delete-confirm','workspace-collection-name','collection-list','collection-form','collection-input','collection-form-cancel','collection-new'].map(c => [c, document.querySelector(`.${c}`)]));
 let { collections, activeId: activeCollectionId } = loadCollections(DEFAULT_DISPLAY_SETTINGS);
 let displaySettings = cloneDisplaySettings(collections.find(item => item.id === activeCollectionId)?.settings || DEFAULT_DISPLAY_SETTINGS);
 saveCollections(collections, activeCollectionId);
@@ -388,59 +402,113 @@ function saveActiveDisplaySettings() {
   saveCollections(collections, activeCollectionId);
 }
 
-function closeCollectionMenu() {
-  el['collection-menu'].classList.remove('open');
-  el['collection-menu'].setAttribute('aria-hidden', 'true');
-  el['collection-trigger'].setAttribute('aria-expanded', 'false');
+const searchFields = [...document.querySelectorAll('[data-album-search]')];
+const workspaceStatus = document.querySelector('.workspace-status');
+let noticeTimeout;
+
+function notifyWorkspace(message, { pending = false, error = false } = {}) {
+  clearTimeout(noticeTimeout);
+  workspaceStatus.textContent = message;
+  workspaceStatus.hidden = !message;
+  workspaceStatus.classList.toggle('error', error);
+  if (message && !pending) noticeTimeout = setTimeout(() => { workspaceStatus.hidden = true; }, error ? 8500 : 5000);
 }
 
-function renderCollections() {
-  const active = activeCollection();
-  const orderedCollections = collections.filter(item => !item.cloudDeleted).sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
-  el['collection-name'].textContent = active?.name || '未命名作品集';
-  el['workspace-collection-name'].textContent = active?.name || '未命名作品集';
-  const cards = orderedCollections.map(collectionCardMarkup).join('');
-  el['collection-list'].innerHTML = cards;
-  el['mobile-collection-list'].innerHTML = cards;
-  renderCollectionCovers(orderedCollections);
+function renderAlbumLists() {
+  const ordered = collections.filter(item => !item.cloudDeleted).sort((a, b) => b.createdAt - a.createdAt);
+  const query = searchFields[0].value.trim().toLocaleLowerCase();
+  const visible = ordered.filter(item => `${item.name} ${item.description || ''}`.toLocaleLowerCase().includes(query));
+  for (const list of [el['collection-list'], el['mobile-collection-list']]) {
+    const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.collectionId : null;
+    list.innerHTML = visible.map(collectionCardMarkup).join('') || '<p class="library-no-results">没有找到匹配的作品集</p>';
+    if (focusedId) list.querySelector(`[data-collection-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
+  }
+  document.querySelector('.library-count').textContent = `${ordered.length} 本相册`;
+}
+
+searchFields.forEach(field => field.addEventListener('input', () => {
+  for (const input of searchFields) if (input !== field) input.value = field.value;
+  renderAlbumLists();
+}));
+
+function renderCollections({ refreshCovers = true } = {}) {
+  el['workspace-collection-name'].textContent = activeCollection()?.name || '未命名作品集';
+  renderAlbumLists();
   renderSyncStatus();
+  if (refreshCovers) refreshCollectionCovers();
 }
 
 function collectionCardMarkup(collection) {
-  return `<button type="button" role="option" aria-selected="${collection.id === activeCollectionId}" class="collection-card${collection.id === activeCollectionId ? ' active' : ''}" data-collection-id="${collection.id}">
-    <span class="collection-cover" data-collection-cover="${collection.id}"><span>NO PHOTOGRAPH</span></span>
-    <span class="collection-card-meta"><strong>${escapeHtml(collection.name)}</strong><time datetime="${new Date(collection.createdAt).toISOString()}">${formatCollectionDate(collection.createdAt)}</time></span>
+  const stats = collectionStats.get(collection.id);
+  const cover = collectionCovers.get(collection.id)?.url;
+  const date = Number.isFinite(new Date(collection.createdAt).getTime()) ? formatCollectionDate(collection.createdAt) : '';
+  const selected = collection.id === activeCollectionId;
+  return `<button type="button" ${selected ? 'aria-current="true"' : ''} class="collection-card${selected ? ' active' : ''}" data-collection-id="${escapeHtml(collection.id)}">
+    <span class="collection-cover" aria-hidden="true">${cover ? `<img src="${cover}" alt="" loading="lazy" decoding="async">` : '<span class="cover-placeholder"></span>'}</span>
+    <span class="collection-card-meta"><strong>${escapeHtml(collection.name)}</strong><small>${stats ? `${stats.count} 张照片` : '本机相册'}${date ? ` · ${date}` : ''}</small></span>
   </button>`;
 }
 
-async function renderCollectionCovers(orderedCollections) {
+async function refreshCollectionCovers() {
   const revision = ++collectionCoverRevision;
-  collectionCoverUrls.forEach(URL.revokeObjectURL);
-  collectionCoverUrls = [];
   try {
     const records = await loadPhotos();
-    for (const collection of orderedCollections) {
-      if (revision !== collectionCoverRevision) return;
-      const firstPhoto = applyPhotoOrder(records
-        .filter(record => record.collectionId === collection.id && !record.cloudDeleted), collection.photoOrder)[0];
-      if (!firstPhoto) continue;
-      let preview;
+    if (revision !== collectionCoverRevision) return;
+    const byAlbum = new Map();
+    for (const record of records) {
+      if (record.cloudDeleted) continue;
+      if (!byAlbum.has(record.collectionId)) byAlbum.set(record.collectionId, []);
+      byAlbum.get(record.collectionId).push(record);
+    }
+    const visible = collections.filter(item => !item.cloudDeleted);
+    collectionStats = new Map(visible.map(item => [item.id, { count: byAlbum.get(item.id)?.length || 0 }]));
+    const desired = new Map();
+    for (const collection of visible) {
+      const group = byAlbum.get(collection.id) || [];
+      const first = group.find(photo => photo.id === collection.coverPhotoId)
+        || applyPhotoOrder(group, collection.photoOrder)[0];
+      if (first) desired.set(collection.id, first);
+    }
+    for (const [id, previous] of collectionCovers) {
+      if (desired.get(id)?.id === previous.id) continue;
+      URL.revokeObjectURL(previous.url);
+      collectionCovers.delete(id);
+    }
+    renderAlbumLists();
+    for (const [id, photo] of desired) {
+      if (collectionCovers.has(id)) continue;
       try {
-        preview = await createPreview(firstPhoto.file);
+        const preview = await createPreview(photo.file);
+        const blob = await makeThumbnail(preview, 480).catch(() => preview);
+        if (revision !== collectionCoverRevision) return;
+        const url = URL.createObjectURL(blob);
+        collectionCovers.set(id, { id: photo.id, url });
+        for (const cover of document.querySelectorAll(`[data-collection-id="${CSS.escape(id)}"] .collection-cover`)) {
+          const image = new Image();
+          image.alt = '';
+          image.decoding = 'async';
+          image.src = url;
+          cover.replaceChildren(image);
+        }
       } catch (error) {
-        console.error(`无法生成“${collection.name}”的封面`, error);
-        continue;
+        console.warn('无法生成相册封面', error);
       }
-      if (revision !== collectionCoverRevision) return;
-      const url = URL.createObjectURL(preview);
-      collectionCoverUrls.push(url);
-      document.querySelectorAll(`[data-collection-cover="${CSS.escape(collection.id)}"]`).forEach(cover => {
-        cover.innerHTML = `<img src="${url}" alt="${escapeHtml(collection.name)}的第一张照片">`;
-      });
     }
   } catch (error) {
-    console.warn('无法生成作品集封面', error);
+    console.warn('无法读取相册列表', error);
   }
+}
+
+async function makeThumbnail(preview, size) {
+  const bitmap = await createImageBitmap(preview);
+  try {
+    const scale = Math.min(1, size / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', .82)) || preview;
+  } finally { bitmap.close(); }
 }
 
 function formatCollectionDate(value) {
@@ -607,11 +675,11 @@ function renderSyncStatus() {
   });
   const collection = activeCollection();
   const task = syncTasks.get(collection?.id);
-  el['collection-sync'].classList.toggle('syncing', task?.phase === 'running');
-  el['collection-sync'].classList.toggle('sync-error', task?.phase === 'error');
-  el['collection-sync'].classList.toggle('synced', Boolean(collection?.sharePath));
-  el['collection-sync'].title = '发布到云端';
-  el['collection-share'].hidden = false;
+  const share = el['collection-share'];
+  share.classList.toggle('syncing', task?.phase === 'running');
+  share.classList.toggle('sync-error', task?.phase === 'error');
+  share.classList.toggle('published', Boolean(collection?.sharePath));
+  share.title = collection?.sharePath ? '查看公开链接或发布更新' : '发布并分享作品集';
 
   const detail = collections.find(item => item.id === syncDetailCollectionId);
   const detailTask = syncTasks.get(detail?.id);
@@ -638,7 +706,11 @@ function renderSyncStatus() {
     : '<section class="sync-row"><div><strong>云端副本</strong><small>登录后可发布、分享或下载。</small></div><button type="button" data-cloud-signin>友间登录</button></section>';
 }
 
-function openCloudSignIn() {
+let cloudSignInIntent = null;
+const cloudIntentKey = 'stillfolio-cloud-return-v1';
+
+function openCloudSignIn(intent = null) {
+  cloudSignInIntent = intent;
   closeSyncPanel();
   openUserModal();
   showUserPanel('account');
@@ -694,6 +766,9 @@ async function downloadRemoteAlbum(album) {
     }
     renderCollections();
     await switchCollection(collection.id);
+    closeSyncPanel();
+    if (mobileViewport.matches) openMobileEditor();
+    notifyWorkspace('已将云端副本另存到本机');
   } catch (error) {
     setSyncTask(album.id, { phase: 'error', error: error.message });
     if (!cloudAccountRepository.user) restoreAccount();
@@ -730,7 +805,7 @@ async function syncCollectionToCloud(collectionId) {
   try {
     if (!navigator.onLine) throw new Error('当前离线。联网后可重新发布，本机相册已保留。');
     await pendingImports.get(collection.id);
-    const records = (await loadPhotos()).filter(photo => photo.collectionId === collection.id && !photo.cloudDeleted);
+    const records = (await loadPhotos(collection.id)).filter(photo => !photo.cloudDeleted);
     const snapshot = structuredClone(collection);
     const logo = snapshot.settings.customLogoEnabled && customLogos.find(item => item.id === snapshot.settings.customLogoId);
     const share = await publishAlbum(snapshot, records, loadInfoCandidatesFor(collectionId), logo, (current, total) => {
@@ -757,8 +832,8 @@ function closeSyncPanel() {
   el['canvas-sync-panel'].classList.remove('open');
   el['canvas-sync-panel'].classList.remove('collection-sync-panel');
   el['canvas-sync-panel'].setAttribute('aria-hidden', 'true');
+  el['collection-share'].setAttribute('aria-expanded', 'false');
   document.querySelectorAll('.global-sync').forEach(button => button.setAttribute('aria-expanded', 'false'));
-  el['collection-sync'].setAttribute('aria-expanded', 'false');
 }
 
 function openSyncPanel(collectionId = activeCollectionId, mode = 'global') {
@@ -769,8 +844,8 @@ function openSyncPanel(collectionId = activeCollectionId, mode = 'global') {
   el['canvas-sync-panel'].classList.toggle('collection-sync-panel', mode === 'collection');
   el['canvas-sync-panel'].classList.add('open');
   el['canvas-sync-panel'].setAttribute('aria-hidden', 'false');
+  el['collection-share'].setAttribute('aria-expanded', String(mode === 'collection'));
   document.querySelectorAll('.global-sync').forEach(target => target.setAttribute('aria-expanded', String(mode === 'global')));
-  el['collection-sync'].setAttribute('aria-expanded', String(mode === 'collection'));
   renderSyncStatus();
   if (mode === 'global') refreshRemoteAlbums();
 }
@@ -783,7 +858,7 @@ el['canvas-sync-close'].addEventListener('click', closeSyncPanel);
 el['sync-status-body'].addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button) return;
-  if (button.hasAttribute('data-cloud-signin')) openCloudSignIn();
+  if (button.hasAttribute('data-cloud-signin')) openCloudSignIn({ mode: 'library' });
   if (button.hasAttribute('data-refresh-albums')) refreshRemoteAlbums();
   if (button.dataset.syncCollection) requestCollectionSync(button.dataset.syncCollection);
   const album = remoteAlbums.find(item => item.id === (button.dataset.importAlbum || button.dataset.revokeAlbum));
@@ -793,21 +868,21 @@ el['sync-status-body'].addEventListener('click', event => {
 
 async function deleteCollection(collectionId) {
   const collection = collections.find(item => item.id === collectionId);
-  if (!collection || syncTasks.get(collectionId)?.phase === 'running') return;
+  if (!collection || syncTasks.get(collectionId)?.phase === 'running') return false;
   await pendingImports.get(collection.id);
-  const records = (await loadPhotos()).filter(item => item.collectionId === collection.id);
-  await Promise.all(records.map(item => removePhoto(item.id)));
+  const records = await loadPhotos(collection.id);
+  await removePhotos(records.map(item => item.id));
   localStorage.removeItem(`metadata-candidates-v2:${collection.id}`);
-  if (collection.id === activeCollectionId) photos.forEach(item => URL.revokeObjectURL(item.url));
   collections = collections.filter(item => item.id !== collection.id);
-  if (!collections.length) collections.push(createCollection('未命名作品集', DEFAULT_DISPLAY_SETTINGS));
-  if (activeCollectionId === collection.id) activeCollectionId = collections[0].id;
+  if (!collections.some(item => !item.cloudDeleted)) collections.push(createCollection('我的第一本相册', DEFAULT_DISPLAY_SETTINGS));
+  if (activeCollectionId === collection.id) activeCollectionId = collections.find(item => !item.cloudDeleted).id;
   saveCollections(collections, activeCollectionId);
   displaySettings = cloneDisplaySettings(activeCollection().settings);
   geoService = displaySettings.locationService;
   renderCollections();
   closeSyncPanel();
   await restoreArchive();
+  return true;
 }
 
 function closeSyncConfirmation() {
@@ -819,19 +894,26 @@ function closeSyncConfirmation() {
 async function requestCollectionSync(collectionId) {
   const collection = collections.find(item => item.id === collectionId);
   if (!collection) return;
+  if (!navigator.onLine) return notifyWorkspace('当前离线，联网后即可发布作品集。', { error: true });
   if (accountRestorePromise) await accountRestorePromise;
-  if (!cloudUser || (navigator.onLine && !cloudAccountRepository.user && !await restoreAccount())) return openCloudSignIn();
+  if (!cloudUser || (!cloudAccountRepository.user && !await restoreAccount())) {
+    return openCloudSignIn({ mode: 'publish', collectionId });
+  }
   if (syncTasks.get(collectionId)?.phase === 'running') return openSyncPanel(collectionId, 'collection');
   closeSyncPanel();
   el['sync-confirm-modal'].dataset.collectionId = collection.id;
+  const updating = Boolean(collection.sharePath);
+  document.querySelector('#sync-confirm-copy').textContent = updating
+    ? '当前本机内容将替换线上作品集。已有链接继续有效。'
+    : '将当前作品集上传到云端。拿到链接的人可以查看已发布的照片。';
+  el['sync-confirm-submit'].textContent = updating ? '发布更新' : '发布并生成链接';
   document.querySelector('#sync-confirm-title').textContent = `发布“${collection.name}”？`;
   el['sync-confirm-modal'].classList.add('open');
   el['sync-confirm-modal'].setAttribute('aria-hidden', 'false');
   document.body.classList.add('modal-open');
-  requestAnimationFrame(() => el['sync-confirm-submit'].focus());
+  requestAnimationFrame(() => el['sync-confirm-cancel'].focus());
 }
 
-el['collection-sync'].addEventListener('click', () => requestCollectionSync(activeCollectionId));
 el['sync-confirm-cancel'].addEventListener('click', closeSyncConfirmation);
 document.querySelector('.sync-confirm-backdrop').addEventListener('click', closeSyncConfirmation);
 el['sync-confirm-submit'].addEventListener('click', () => {
@@ -850,6 +932,7 @@ async function showShareLink(collection) {
   const url = new URL(collection.sharePath, window.location.origin).href;
   document.querySelector('.share-collection-name').textContent = collection.name;
   el['share-link'].value = url;
+  document.querySelector('.share-preview').href = url;
   await QRCode.toCanvas(el['share-qr'], url, { width: 220, margin: 1, color: { dark: '#201f1b', light: '#f5f3ed' } });
   el['share-modal'].dataset.collectionId = collection.id;
   el['share-modal'].classList.add('open');
@@ -860,6 +943,8 @@ async function showShareLink(collection) {
 el['collection-share'].addEventListener('click', () => {
   const collection = activeCollection();
   if (!collection) return;
+  const task = syncTasks.get(collection.id);
+  if (task?.phase === 'running' || task?.phase === 'error') return openSyncPanel(collection.id, 'collection');
   if (collection.sharePath) showShareLink(collection).catch(error => {
     setSyncTask(collection.id, { phase: 'error', error: error.message });
     openSyncPanel(collection.id, 'collection');
@@ -874,7 +959,14 @@ document.querySelector('.share-publish-again').addEventListener('click', () => {
 el['share-modal-close'].addEventListener('click', closeShareModal);
 document.querySelector('.share-modal-backdrop').addEventListener('click', closeShareModal);
 el['share-copy-button'].addEventListener('click', async () => {
-  await navigator.clipboard.writeText(el['share-link'].value);
+  try {
+    await navigator.clipboard.writeText(el['share-link'].value);
+  } catch {
+    el['share-link'].focus();
+    el['share-link'].select();
+    notifyWorkspace('链接已选中，请手动复制。', { error: true });
+    return;
+  }
   el['share-copy-button'].textContent = '已复制';
   setTimeout(() => { el['share-copy-button'].textContent = '复制链接'; }, 1400);
 });
@@ -890,6 +982,7 @@ function openUserModal() {
 }
 
 function closeUserModal() {
+  cloudSignInIntent = null;
   el['user-modal'].classList.remove('open');
   el['user-modal'].setAttribute('aria-hidden', 'true');
   document.body.classList.remove('modal-open');
@@ -1031,6 +1124,7 @@ el['logo-library'].addEventListener('click', async event => {
 
 let canvasLocked = localStorage.getItem('canvas-locked') === 'true';
 let editingInfoType = '';
+let editingPhotoId = '';
 let pendingLocationSource = '';
 const INFO_LABELS = { camera: '相机', exposure: '曝光参数', takenAt: '拍摄时间', location: '位置' };
 const INFO_FIELDS = {
@@ -1069,6 +1163,7 @@ function setCanvasLocked(locked) {
   document.querySelector('.artboard-wrap').classList.toggle('canvas-locked', locked);
   el['canvas-lock'].classList.toggle('locked', locked);
   el['canvas-lock'].setAttribute('aria-pressed', String(locked));
+  el.meta.querySelectorAll('[data-edit-photo]').forEach(button => { button.disabled = locked; });
   el['canvas-lock'].setAttribute('aria-label', locked ? '解锁画布' : '锁定画布');
   el['canvas-lock'].title = locked ? '解锁画布' : '锁定画布';
   el['crop-hint'].hidden = locked || !photos[current]?.cropEnabled;
@@ -1186,6 +1281,7 @@ el['info-form'].addEventListener('click', async event => {
 function openInfoModal(type) {
   if (canvasLocked || !INFO_FIELDS[type] || !photos[current]) return;
   editingInfoType = type;
+  editingPhotoId = photos[current].id;
   pendingLocationSource = '';
   renderInfoForm(type);
   el['info-modal'].classList.add('open');
@@ -1198,6 +1294,7 @@ function closeInfoModal() {
   el['info-modal'].setAttribute('aria-hidden', 'true');
   document.body.classList.remove('modal-open');
   editingInfoType = '';
+  editingPhotoId = '';
   pendingLocationSource = '';
 }
 
@@ -1225,9 +1322,12 @@ function infoFormChanged(type, item, values) {
 }
 
 async function applyInfoValues(type, values) {
-  const item = photos[current];
-  if (!item) return;
+  const original = photos.find(photo => photo.id === editingPhotoId);
+  if (!original) throw new Error('此照片已移除，请关闭后重新选择。');
+  const item = structuredClone(original);
   if (type === 'location') {
+    item.places ||= {};
+    item.placeEditedByService ||= {};
     item.exif.latitude = values.latitude === '' ? undefined : values.latitude;
     item.exif.longitude = values.longitude === '' ? undefined : values.longitude;
     item.place = values.place;
@@ -1250,7 +1350,9 @@ async function applyInfoValues(type, values) {
     Object.assign(item.exif, values);
   }
   await savePhoto(item);
-  show(current);
+  const saved = photos.find(photo => photo.id === item.id);
+  if (saved) Object.assign(saved, { ...item, url: saved.url, thumbnailUrl: saved.thumbnailUrl });
+  if (saved && photos[current] === saved) show(current);
 }
 
 setCanvasLocked(canvasLocked);
@@ -1320,10 +1422,22 @@ el['info-form'].addEventListener('drop', event => {
 });
 el['info-form'].addEventListener('submit', async event => {
   event.preventDefault();
-  const item = photos[current];
-  const values = readInfoForm(editingInfoType);
-  if (infoFormChanged(editingInfoType, item, values)) await applyInfoValues(editingInfoType, values);
-  closeInfoModal();
+  const item = photos.find(photo => photo.id === editingPhotoId);
+  const type = editingInfoType;
+  const values = readInfoForm(type);
+  const submit = el['info-form'].querySelector('[type="submit"]');
+  if (submit?.disabled) return;
+  if (submit) submit.disabled = true;
+  try {
+    if (infoFormChanged(type, item, values)) await applyInfoValues(type, values);
+    if (editingInfoType === type && item?.id === editingPhotoId) closeInfoModal();
+    notifyWorkspace('已保存照片信息');
+  } catch (error) {
+    console.error(error);
+    notifyWorkspace(item ? '照片信息未保存，请检查存储空间后重试。' : '此照片已移除，请关闭后重新选择。', { error: true });
+  } finally {
+    if (submit?.isConnected) submit.disabled = false;
+  }
 });
 
 const fmt = {
@@ -1371,7 +1485,9 @@ const PHOTO_INFO_DICTIONARY = {
 };
 
 function metaRows(item) {
-  return Object.values(PHOTO_INFO_DICTIONARY).map(group => `
+  return `<div class="photo-info-actions">
+    ${Object.entries(INFO_LABELS).map(([key, label]) => `<button type="button" data-edit-photo="${key}" ${canvasLocked ? 'disabled' : ''}>编辑${label}</button>`).join('')}
+  </div>` + Object.values(PHOTO_INFO_DICTIONARY).map(group => `
     <section class="meta-group">
       <h3>${group.label}</h3>
       ${Object.values(group.fields).map(([label, value]) => `<div class="meta-row"><span class="meta-label">${label}</span><span class="meta-value">${escapeHtml(String(value(item)))}</span></div>`).join('')}
@@ -1392,6 +1508,13 @@ el['canvas-info'].addEventListener('click', () => {
   el['canvas-info'].setAttribute('aria-expanded', 'true');
 });
 el['canvas-info-close'].addEventListener('click', closeCanvasInfo);
+el.meta.addEventListener('click', event => {
+  const type = event.target.closest('[data-edit-photo]')?.dataset.editPhoto;
+  if (type && !canvasLocked) {
+    closeCanvasInfo();
+    openInfoModal(type);
+  }
+});
 
 async function applyReferenceLocation(file) {
   const item = photos[current];
@@ -1492,7 +1615,7 @@ function updateDisplaySlots(item, index = current, root = activeSlide, settings 
   const sharePath = activeCollection().sharePath;
   if (settings.logoShareQr && sharePath && !shareQrUrl(sharePath)) {
     prepareShareQr(sharePath).then(() => {
-      if (root?.isConnected && activeCollection().sharePath === sharePath) updateDisplaySlots(item, index, root, settings);
+      if (root?.isConnected && photos[current] === item && activeCollection().sharePath === sharePath) updateDisplaySlots(item, index, root, settings);
     }).catch(error => console.warn('分享二维码生成失败', error));
   }
   for (const [slot, selector] of Object.entries({
@@ -1583,12 +1706,17 @@ window.addEventListener('pointermove', event => {
 }, { passive: false });
 async function finishCrop(event) {
   if (!cropDrag) return;
-  const item = cropDrag.item;
+  const { item, startCropX, startCropY } = cropDrag;
   cropDrag = null;
   if (cropDragMoved) suppressInfoClickUntil = Date.now() + 300;
   el.photo.classList.remove('dragging');
-  if (!cropDragMoved) return;
-  await savePhoto(item);
+  if (!cropDragMoved || !photos.includes(item)) return;
+  try { await savePhoto(item); }
+  catch {
+    Object.assign(item, { cropX: startCropX, cropY: startCropY });
+    if (photos[current] === item) applyCropPosition(item);
+    notifyWorkspace('取景未保存，请检查浏览器存储后重试。', { error: true });
+  }
 }
 window.addEventListener('pointerup', finishCrop);
 window.addEventListener('pointercancel', finishCrop);
@@ -1640,14 +1768,15 @@ async function updatePlace() {
   const item = photos[current];
   if (!item) return;
   const service = geoService;
+  const previousService = item.placeService;
+  item.place = item.places?.[service] || ((!previousService || previousService === service) ? item.place : '') || '';
   item.placeService = service;
-  item.place = item.places[service] || '';
-  item.placeEdited = Boolean(item.placeEditedByService[service]);
+  item.placeEdited = Boolean(item.placeEditedByService?.[service]);
   const { latitude: lat, longitude: lng } = item.exif;
   applyLocationVisibility(activeSlide, item);
   if (!hasCoordinatePair(item)) return;
   if (!locationModeShowsPlace()) return;
-  if (item.placeEditedByService[service]) return;
+  if (item.placeEditedByService?.[service]) return;
   const key = service === 'amap' ? el['amap-key'].value.trim() : el['opencage-key'].value.trim();
   if (item.place) return;
   if (!navigator.onLine || (!key && !cloudUser)) return;
@@ -1658,19 +1787,21 @@ async function updatePlace() {
     try {
       const resolved = await resolveCoordinates(service, lat, lng);
       if (cloudUser?.id !== owner) return;
-      if (!resolved || item.placeEditedByService[service] || item.exif.latitude !== lat || item.exif.longitude !== lng) return;
+      if (!photos.includes(item) || !resolved || item.placeEditedByService[service] || item.exif.latitude !== lat || item.exif.longitude !== lng) return;
       item.places[service] = resolved;
       item.place = resolved;
       await savePhoto(item);
       if (photos[current] === item && geoService === service) {
         updateDisplaySlots(item);
         updateCropMode(item);
-        el.meta.innerHTML = metaRows(item);
+        el.meta.innerHTML = `<div class="photo-info-actions">
+    ${Object.entries(INFO_LABELS).map(([key, text]) => `<button type="button" data-edit-photo="${key}">编辑${text}</button>`).join('')}
+  </div>` + metaRows(item);
       }
     } catch (error) {
       console.warn('位置解析失败', error.message);
-      applyLocationVisibility(activeSlide, item);
       if (photos[current] === item && geoService === service) {
+        applyLocationVisibility(activeSlide, item);
         el.place.textContent = error.message || '位置解析失败，请稍后重试';
       }
     } finally {
@@ -1693,6 +1824,11 @@ function applyService(service, { persist = true, resolvePlace = true } = {}) {
 }
 
 const SLOT_LABELS = { topLeft: '左上', topRight: '右上', bottomLeft: '左下', bottomRight: '右下', locationBar: '位置栏' };
+const layoutPresets = {
+  classic: { topLeft: 'camera', topRight: 'exposure', bottomLeft: 'page', bottomRight: 'logo', locationVisible: true },
+  clean: { topLeft: 'hidden', topRight: 'hidden', bottomLeft: 'hidden', bottomRight: 'hidden', locationVisible: false },
+  story: { topLeft: 'takenAt', topRight: 'hidden', bottomLeft: 'page', bottomRight: 'logo', locationVisible: false },
+};
 let displayDraft = null;
 let openPickerSlot = '';
 let openConfigSlot = '';
@@ -1758,6 +1894,11 @@ function duplicateConfirmationMarkup(slot) {
 }
 
 function renderDisplaySettings() {
+  for (const button of document.querySelectorAll('[data-layout-preset]')) {
+    const selected = Object.entries(layoutPresets[button.dataset.layoutPreset])
+      .every(([key, value]) => displayDraft[key] === value);
+    button.setAttribute('aria-pressed', String(selected));
+  }
   el['display-settings-list'].innerHTML = `
     ${SLOT_KEYS.map(slot => {
       const type = displayDraft[slot];
@@ -1781,11 +1922,27 @@ function renderDisplaySettings() {
     </section>`;
 }
 
+const layoutPreview = document.querySelector('.layout-preview');
+const layoutCanvas = layoutPreview.querySelector('.layout-preview-canvas');
+
 function previewDisplayDraft() {
-  if (!photos.length) return;
-  updateDisplaySlots(photos[current], current, activeSlide, displayDraft);
-  updateCropMode(photos[current]);
+  const item = photos[current];
+  layoutPreview.hidden = !item;
+  if (!item) {
+    layoutCanvas.replaceChildren();
+    return;
+  }
+  const sharePath = activeCollection().sharePath;
+  layoutCanvas.innerHTML = createReadonlyCanvas({ ...item, content_url: item.url }, current, photos.length, displayDraft, {
+    logoUrl: selectedLogoUrl(displayDraft),
+    qrUrl: sharePath ? shareQrUrl(sharePath) : '',
+  });
+  layoutReadonlyCanvas(layoutCanvas, item);
 }
+
+new ResizeObserver(() => {
+  if (el['display-modal'].classList.contains('open') && photos[current]) layoutReadonlyCanvas(layoutCanvas, photos[current]);
+}).observe(layoutCanvas);
 
 function openDisplayModal() {
   displayDraft = cloneDisplaySettings(displaySettings);
@@ -1796,19 +1953,27 @@ function openDisplayModal() {
   el['display-modal'].classList.add('open');
   el['display-modal'].setAttribute('aria-hidden', 'false');
   document.body.classList.add('modal-open');
+  previewDisplayDraft();
 }
 
-function closeDisplayModal({ restore = true } = {}) {
+function closeDisplayModal() {
   el['display-modal'].classList.remove('open');
   el['display-modal'].setAttribute('aria-hidden', 'true');
   document.body.classList.remove('modal-open');
-  if (restore && photos.length) {
-    updateDisplaySlots(photos[current]);
-    updateCropMode(photos[current]);
-  }
+  displayDraft = null;
+  layoutCanvas.replaceChildren();
 }
 
 el.customize.addEventListener('click', openDisplayModal);
+document.querySelector('.layout-presets').addEventListener('click', event => {
+  const preset = layoutPresets[event.target.closest('[data-layout-preset]')?.dataset.layoutPreset];
+  if (!preset || !displayDraft) return;
+  Object.assign(displayDraft, preset);
+  openPickerSlot = openConfigSlot = '';
+  pendingDuplicate = null;
+  renderDisplaySettings();
+  previewDisplayDraft();
+});
 el['display-modal-close'].addEventListener('click', () => closeDisplayModal());
 el['display-cancel'].addEventListener('click', () => closeDisplayModal());
 document.querySelector('.display-modal-backdrop').addEventListener('click', () => closeDisplayModal());
@@ -1881,12 +2046,13 @@ el['display-settings-list'].addEventListener('change', async event => {
   if (event.target.matches('[data-logo-share-qr]')) {
     const checkbox = event.target;
     const collection = activeCollection();
+    const draft = displayDraft;
     if (!checkbox.checked) { displayDraft.logoShareQr = false; previewDisplayDraft(); return; }
     checkbox.disabled = true;
     try {
       if (!collection.sharePath) throw new Error('请先发布相册');
       await prepareShareQr(collection.sharePath);
-      if (displayDraft && activeCollectionId === collection.id) { displayDraft.logoShareQr = true; previewDisplayDraft(); }
+      if (displayDraft === draft && activeCollectionId === collection.id) { draft.logoShareQr = true; previewDisplayDraft(); }
     } catch (error) {
       checkbox.checked = false;
       showAccountMessage(`无法生成分享二维码：${error.message}`, true);
@@ -1915,16 +2081,28 @@ el['display-settings-list'].addEventListener('change', async event => {
 });
 el['display-apply'].addEventListener('click', () => {
   const nextSettings = cloneDisplaySettings(displayDraft);
-  const changed = JSON.stringify(nextSettings) !== JSON.stringify(displaySettings);
+  const previousSettings = displaySettings;
+  const changed = JSON.stringify(nextSettings) !== JSON.stringify(previousSettings);
   displaySettings = nextSettings;
-  if (changed) saveActiveDisplaySettings();
+  if (changed) {
+    try { saveActiveDisplaySettings(); }
+    catch {
+      displaySettings = previousSettings;
+      activeCollection().settings = cloneDisplaySettings(previousSettings);
+      notifyWorkspace('排版未保存，请检查存储空间后重试。', { error: true });
+      return;
+    }
+  }
   applyService(displaySettings.locationService, { persist: false });
   if (photos.length) show(current);
-  closeDisplayModal({ restore: false });
+  closeDisplayModal();
+  if (changed) notifyWorkspace('已应用排版');
 });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape') return;
-  if (el['collection-delete-modal'].classList.contains('open')) closeCollectionDeleteConfirmation();
+  if (event.key !== 'Escape' || photoSorter.isOpen()) return;
+  if (el['share-modal'].classList.contains('open')) closeShareModal();
+  else if (el['sync-confirm-modal'].classList.contains('open')) closeSyncConfirmation();
+  else if (el['collection-delete-modal'].classList.contains('open')) closeCollectionDeleteConfirmation();
   else if (el['collection-settings-modal'].classList.contains('open')) closeCollectionSettings();
   else if (el['collection-modal'].classList.contains('open')) closeCollectionForm();
   else if (el['delete-modal'].classList.contains('open')) closeDeleteModal();
@@ -1932,6 +2110,39 @@ document.addEventListener('keydown', event => {
   else if (el['user-modal'].classList.contains('open')) closeUserModal();
   else if (el['info-modal'].classList.contains('open')) closeInfoModal();
   else if (el['canvas-info-panel'].classList.contains('open')) closeCanvasInfo();
+  else if (el['canvas-sync-panel'].classList.contains('open')) closeSyncPanel();
+});
+
+let modalFocusOrigin;
+let focusedModal;
+new MutationObserver(() => {
+  const modal = app.querySelector('.open > [aria-modal="true"]');
+  if (modal === focusedModal) return;
+  if (modal && !focusedModal) modalFocusOrigin = document.activeElement;
+  focusedModal = modal;
+  document.querySelector('.shell').inert = Boolean(modal);
+  const diagnostics = document.querySelector('.debug-tools');
+  if (diagnostics) diagnostics.inert = Boolean(modal);
+  if (modal) {
+    modal.tabIndex = -1;
+    if (!modal.contains(document.activeElement)) modal.focus({ preventScroll: true });
+  } else if (modalFocusOrigin?.isConnected && !modalFocusOrigin.closest('[aria-hidden="true"]')) {
+    modalFocusOrigin.focus({ preventScroll: true });
+    modalFocusOrigin = null;
+  }
+}).observe(app, { attributes: true, subtree: true, attributeFilter: ['aria-hidden'] });
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Tab' || !focusedModal) return;
+  const candidates = [...focusedModal.querySelectorAll(
+    'button, input, select, textarea, a[href], summary, [tabindex="0"]',
+  )].filter(node => !node.disabled && node.getClientRects().length && node.tabIndex >= 0);
+  const first = candidates[0], last = candidates.at(-1);
+  if (!first) { event.preventDefault(); return; }
+  if (!candidates.includes(document.activeElement) || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
 });
 
 let photoSwitchToken = 0;
@@ -2011,17 +2222,49 @@ const carousel = createWindowedCarousel({
   commit: (index, deferRender) => show(index, { deferRender }),
 });
 
+const photoBrowser = document.querySelector('.photo-browser');
+const previousPhoto = photoBrowser.querySelector('.photo-prev');
+const nextPhoto = photoBrowser.querySelector('.photo-next');
+let filmstripPhotos;
+
 function renderFolioNav() {
-  el['folio-nav'].hidden = photos.length < 2;
-  el['folio-nav'].innerHTML = photos.map((photo, index) => `
-    <button class="folio-segment${index === current ? ' active' : ''}" type="button" data-index="${index}" aria-label="第 ${index + 1} 张：${escapeHtml(photo.file.name)}"${index === current ? ' aria-current="true"' : ''}></button>
-  `).join('');
+  photoBrowser.hidden = !photos.length;
+  photoBrowser.querySelector('.photo-position').textContent = `${current + 1} / ${photos.length}`;
+  previousPhoto.disabled = current === 0;
+  nextPhoto.disabled = current >= photos.length - 1;
+  const nav = el['folio-nav'];
+  if (filmstripPhotos !== photos || nav.children.length !== photos.length) {
+    filmstripPhotos = photos;
+    nav.replaceChildren(...photos.map((photo, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'folio-segment';
+      button.dataset.index = index;
+      button.setAttribute('aria-label', `第 ${index + 1} 张，${photo.file.name}`);
+      const image = new Image();
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.src = photo.thumbnailUrl || photo.url;
+      button.append(image);
+      return button;
+    }));
+  }
+  nav.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  const selected = nav.children[current];
+  selected?.setAttribute('aria-current', 'true');
+  if (selected && nav.clientWidth) {
+    const left = selected.offsetLeft - nav.clientWidth / 2 + selected.offsetWidth / 2;
+    nav.scrollTo({ left, behavior: 'instant' });
+  }
 }
+
+previousPhoto.addEventListener('click', () => carousel.go(current - 1));
+nextPhoto.addEventListener('click', () => carousel.go(current + 1));
 
 function show(index, { deferRender = false } = {}) {
   if (!photos.length) return;
-  document.querySelector('.collection-sort').disabled = false;
-  resetDeleteConfirmation();
+  document.querySelector('.collection-sort').disabled = photos.length < 2;
   const switchToken = ++photoSwitchToken;
   current = (index + photos.length) % photos.length;
   const item = photos[current];
@@ -2053,10 +2296,14 @@ function show(index, { deferRender = false } = {}) {
     finishSwitch();
   }
   el.empty.hidden = true;
+  activeSlide.querySelector('.artboard').classList.remove('is-empty');
+  el.photo.alt = item.file.name;
   el.place.title = canvasLocked ? '' : '点击编辑位置信息';
-  el.meta.innerHTML = metaRows(item);
+  el.meta.innerHTML = `<div class="photo-info-actions">
+    ${Object.entries(INFO_LABELS).map(([key, text]) => `<button type="button" data-edit-photo="${key}">编辑${text}</button>`).join('')}
+  </div>` + metaRows(item);
   renderFolioNav();
-  el['export-run'].disabled = false;
+  el['export-run'].disabled = exportBusy;
   el['delete-current'].disabled = false;
   el['canvas-lock'].disabled = false;
   el['canvas-info'].disabled = false;
@@ -2064,6 +2311,7 @@ function show(index, { deferRender = false } = {}) {
 }
 
 function addFiles(fileList) {
+  if (!fileList.length) return;
   const collectionId = activeCollectionId;
   const cropMode = displaySettings.longPhotoDefaultMode === 'expanded' ? 'expanded' : 'window';
   const files = [...fileList];
@@ -2071,9 +2319,7 @@ function addFiles(fileList) {
     .then(() => importPhotos(files, collectionId, cropMode))
     .catch(error => {
       console.error('保存照片失败', error);
-      if (collectionId !== activeCollectionId) return;
-      el.place.textContent = '无法保存所选照片';
-      el.coordinates.textContent = '请检查设备存储空间后重试';
+      notifyWorkspace('无法读取本机存储，请检查浏览器权限或可用空间。', { error: true });
     })
     .finally(() => {
       if (pendingImports.get(collectionId) === task) pendingImports.delete(collectionId);
@@ -2081,79 +2327,74 @@ function addFiles(fileList) {
   pendingImports.set(collectionId, task);
 }
 
-async function importPhotos(fileList, collectionId, cropMode) {
-  const files = [...fileList].filter(f => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
-  if (!files.length || !collections.some(collection => collection.id === collectionId)) return;
+async function importPhotos(files, collectionId, cropMode) {
+  const collection = collections.find(item => item.id === collectionId);
+  if (!collection) return;
+  const oldPhotos = new Map((await loadPhotos(collectionId))
+    .filter(item => !item.cloudDeleted).map(item => [item.id, item]));
   const importStartedAt = Date.now();
-  const results = await Promise.allSettled(files.map(async (source, fileIndex) => {
-    const file = await independentPhotoFile(source);
-    const exif = await parseExif(file);
-    const preview = await createPreview(file);
-    const url = URL.createObjectURL(preview);
+  let added = 0, duplicates = 0, failed = 0, firstNewId;
+  for (const [index, source] of files.entries()) {
+    notifyWorkspace(`正在导入「${collection.name}」 · ${index + 1} / ${files.length}`, { pending: true });
+    let url;
     try {
-      const size = await new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-        img.onerror = () => reject(new Error(`无法解码 ${file.name}`));
-        img.src = url;
-      });
-      return { id: photoId(file, collectionId), collectionId, file, url, ...size, exif, places: {}, placeEditedByService: {}, cropX: 50, cropY: 50, cropMode, createdAt: importStartedAt + fileIndex };
+      if (source.type && !source.type.startsWith('image/') && !isHeic(source)) throw new Error('不支持的图片格式');
+      const id = photoId(source, collectionId);
+      if (oldPhotos.has(id)) {
+        // A prior Safari import may have retained an unreadable file reference.
+        try {
+          await independentPhotoFile(oldPhotos.get(id).file);
+          duplicates++;
+          continue;
+        } catch { /* Repair the file while keeping its existing edits. */ }
+      }
+      const file = await independentPhotoFile(source);
+      const preview = await createPreview(file);
+      url = URL.createObjectURL(preview);
+      const image = await loadImage(url);
+      const original = (collectionId === activeCollectionId && photos.find(photo => photo.id === id)) || oldPhotos.get(id);
+      const thumbnail = await makeThumbnail(preview, 192).then(blob => blob === preview ? null : blob, () => null);
+      const item = original ? { ...original, file, thumbnail } : {
+        id, collectionId, file, thumbnail, width: image.naturalWidth, height: image.naturalHeight,
+        exif: await parseExif(file), places: {}, placeEditedByService: {}, cropX: 50, cropY: 50,
+        cropMode, createdAt: importStartedAt + index,
+      };
+      await savePhoto(item);
+      oldPhotos.set(id, item);
+      firstNewId ||= id;
+      added++;
     } catch (error) {
-      URL.revokeObjectURL(url);
-      throw error;
+      failed++;
+      console.warn('照片导入失败', error);
+    } finally {
+      if (url) URL.revokeObjectURL(url);
     }
-  }));
-  const loaded = results.filter(result => result.status === 'fulfilled').map(result => result.value);
-  const failed = results.filter(result => result.status === 'rejected');
-  failed.forEach(result => console.error(result.reason));
-  if (!loaded.length) {
-    if (collectionId !== activeCollectionId) return;
-    el.place.textContent = '无法读取所选照片';
-    el.coordinates.textContent = '请检查文件格式后重新选择';
-    return;
   }
-  const stored = new Map((await loadPhotos())
-    .filter(item => item.collectionId === collectionId && !item.cloudDeleted).map(item => [item.id, item]));
-  let firstNewId;
-  try {
-    for (const item of loaded) {
-      const original = (collectionId === activeCollectionId && photos.find(photo => photo.id === item.id)) || stored.get(item.id);
-      const updated = original ? { ...original, file: item.file } : item;
-      await savePhoto(updated);
-      stored.set(item.id, updated);
-      if (!original) firstNewId ||= item.id;
-    }
-  } finally {
-    loaded.forEach(item => URL.revokeObjectURL(item.url));
+  if (added) {
+    const cover = collectionCovers.get(collectionId);
+    if (cover) URL.revokeObjectURL(cover.url);
+    collectionCovers.delete(collectionId);
+    renderCollections();
+    if (collectionId === activeCollectionId) await restoreArchive(firstNewId);
   }
-  renderCollections();
-  if (collectionId === activeCollectionId) await restoreArchive(firstNewId || photos[current]?.id);
-}
-
-function isHeic(file) {
-  return /\.(heic|heif)$/i.test(file.name) || /image\/(heic|heif)/i.test(file.type);
-}
-
-async function createPreview(file) {
-  if (!isHeic(file)) return file;
-  const { default: heic2any } = await import('heic2any');
-  const result = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.94 });
-  const preview = Array.isArray(result) ? result[0] : result;
-  if (!(preview instanceof Blob)) throw new Error(`无法转换 ${file.name} 的 HEIC 预览`);
-  return preview;
+  const details = [added && `已保存 ${added} 张`, duplicates && `${duplicates} 张已在相册中`,
+    failed && `${failed} 张无法读取或保存`].filter(Boolean);
+  notifyWorkspace(details.join('，'), { error: Boolean(failed) });
 }
 
 el.select.addEventListener('click', () => el.picker.click());
 el.empty.addEventListener('click', () => el.picker.click());
-el.empty.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') el.picker.click(); });
-el.picker.addEventListener('change', e => addFiles(e.target.files));
+el.picker.addEventListener('change', event => {
+  addFiles(event.target.files);
+  event.target.value = '';
+});
 el['folio-nav'].addEventListener('click', event => {
   if (carousel.suppressesClick()) return;
   const segment = event.target instanceof Element ? event.target.closest('.folio-segment') : null;
   if (segment) carousel.go(Number(segment.dataset.index));
 });
 carousel.bindSwipe(
-  [el['folio-nav'], el['carousel-viewport']],
+  [el['carousel-viewport']],
   event => event.target instanceof Element && Boolean(!canvasLocked && event.target.closest('.photo.crop-pan')),
 );
 activeSlide.querySelector('.artboard').addEventListener('click', event => {
@@ -2168,6 +2409,7 @@ el['crop-mode-control'].addEventListener('click', async () => {
   const item = photos[current];
   if (!item || cropModeAnimating) return;
   cropModeAnimating = true;
+  const previousCropMode = item.cropMode;
   const stage = el.photo.parentElement;
   const artboard = stage.closest('.artboard');
   const technical = artboard.querySelector('.technical');
@@ -2217,14 +2459,19 @@ el['crop-mode-control'].addEventListener('click', async () => {
     } else {
       applyMode();
     }
-    await savePhoto(item);
+    if (photos.includes(item)) await savePhoto(item);
+  } catch {
+    item.cropMode = previousCropMode;
+    if (photos[current] === item) updateCropMode(item);
+    notifyWorkspace('取景方式未保存，请检查浏览器存储后重试。', { error: true });
   } finally {
     cropModeAnimating = false;
   }
 });
 document.addEventListener('keydown', event => {
   if (photoSorter.isOpen()) return;
-  if (el['display-modal'].classList.contains('open') || el['user-modal'].classList.contains('open') || el['info-modal'].classList.contains('open')) return;
+  if (document.body.classList.contains('modal-open') || (mobileViewport.matches && shell.classList.contains('mobile-library-open'))) return;
+  if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
   if (!photos.length || !['ArrowRight', 'ArrowLeft'].includes(event.key)) return;
   const target = event.target;
   const canvasControl = target instanceof Element && target.closest([
@@ -2240,26 +2487,38 @@ document.addEventListener('keydown', event => {
   );
   if (isEditing) return;
   event.preventDefault();
-  carousel.go(current + (event.key === 'ArrowRight' ? 1 : -1));
+  const index = current + (event.key === 'ArrowRight' ? 1 : -1);
+  if (index >= 0 && index < photos.length) carousel.go(index);
 });
-for (const event of ['dragenter','dragover']) document.addEventListener(event, e => { e.preventDefault(); document.body.classList.add('drop-active'); });
-for (const event of ['dragleave','drop']) document.addEventListener(event, e => { e.preventDefault(); document.body.classList.remove('drop-active'); });
-document.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+document.addEventListener('dragover', event => {
+  if (!event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  const overCanvas = event.target.closest('.artboard-wrap') && !document.body.classList.contains('modal-open');
+  document.body.classList.toggle('drop-active', Boolean(overCanvas));
+  event.dataTransfer.dropEffect = overCanvas ? 'copy' : 'none';
+});
+document.addEventListener('dragleave', event => {
+  if (!event.relatedTarget?.closest?.('.artboard-wrap')) document.body.classList.remove('drop-active');
+});
+document.addEventListener('drop', event => {
+  if (!event.dataTransfer.files.length) return;
+  event.preventDefault();
+  document.body.classList.remove('drop-active');
+  if (event.target.closest('.artboard-wrap') && !document.body.classList.contains('modal-open')) {
+    addFiles(event.dataTransfer.files);
+  }
+});
 
 async function switchCollection(collectionId, { empty = false } = {}) {
-  if (collectionId === activeCollectionId || !collections.some(item => item.id === collectionId)) {
-    closeCollectionMenu();
-    return;
-  }
-  photos.forEach(item => URL.revokeObjectURL(item.url));
+  if (collectionId === activeCollectionId || !collections.some(item => item.id === collectionId)) return;
+  photos.forEach(releasePhotoPreview);
   photos = [];
   current = 0;
   activeCollectionId = collectionId;
   displaySettings = cloneDisplaySettings(activeCollection().settings);
   geoService = displaySettings.locationService;
   saveCollections(collections, activeCollectionId);
-  renderCollections();
-  closeCollectionMenu();
+  renderCollections({ refreshCovers: false });
   if (empty) {
     archiveLoadRevision += 1;
     showEmpty();
@@ -2270,32 +2529,51 @@ async function switchCollection(collectionId, { empty = false } = {}) {
 
 const shell = document.querySelector('.shell');
 const mobileViewport = window.matchMedia('(max-width: 860px)');
-if (mobileViewport.matches) shell.classList.add('mobile-library-open');
+if (mobileViewport.matches && !history.state?.stillfolioEditor) shell.classList.add('mobile-library-open');
 
-function openMobileLibrary() {
-  renderCollections();
+function openMobileLibrary({ focus = false } = {}) {
+  renderCollections({ refreshCovers: false });
   shell.classList.add('mobile-library-open');
-  window.scrollTo({ top: 0, behavior: 'auto' });
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  if (focus) {
+    (el['mobile-collection-list'].querySelector('[aria-current]') || el['mobile-collection-new']).focus({ preventScroll: true });
+  }
 }
 
 function openMobileEditor() {
+  if (mobileViewport.matches && !history.state?.stillfolioEditor) {
+    history.pushState({ ...history.state, stillfolioEditor: true }, '');
+  }
   shell.classList.remove('mobile-library-open');
-  window.scrollTo({ top: 0, behavior: 'auto' });
+  window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
-el['mobile-library-back'].addEventListener('click', openMobileLibrary);
+function backToMobileLibrary() {
+  if (history.state?.stillfolioEditor) history.back();
+  else openMobileLibrary({ focus: true });
+}
+
+window.addEventListener('popstate', () => {
+  if (!mobileViewport.matches) return;
+  if (history.state?.stillfolioEditor) openMobileEditor();
+  else openMobileLibrary({ focus: true });
+});
+mobileViewport.addEventListener('change', event => {
+  if (event.matches && !history.state?.stillfolioEditor) openMobileLibrary();
+});
+el['mobile-library-back'].addEventListener('click', backToMobileLibrary);
 el['mobile-collection-list'].addEventListener('click', async event => {
   const option = event.target.closest('[data-collection-id]');
   if (!option) return;
-  await switchCollection(option.dataset.collectionId);
   openMobileEditor();
+  await switchCollection(option.dataset.collectionId);
 });
 el['mobile-collection-new'].addEventListener('click', () => {
   openCollectionForm({ openEditorOnCreate: true });
 });
 
 function openCollectionForm({ openEditorOnCreate = false } = {}) {
-  closeCollectionMenu();
+
   el['collection-form'].dataset.openEditorOnCreate = String(openEditorOnCreate);
   el['collection-input'].value = '';
   document.querySelector('#collection-description').value = '';
@@ -2316,12 +2594,13 @@ function closeCollectionForm() {
 }
 
 function openCollectionSettings() {
-  closeCollectionMenu();
+
   document.querySelector('.collection-settings-actions').hidden = false;
   document.querySelector('.collection-information').hidden = true;
   el['collection-settings-modal'].classList.add('open');
   el['collection-settings-modal'].setAttribute('aria-hidden', 'false');
   document.body.classList.add('modal-open');
+  document.querySelector('.collection-set-cover').hidden = !photos[current];
   requestAnimationFrame(() => el['collection-rename-action'].focus());
 }
 
@@ -2333,7 +2612,11 @@ function closeCollectionSettings() {
 
 function openCollectionDeleteConfirmation(collectionId = activeCollectionId) {
   const collection = collections.find(item => item.id === collectionId);
-  if (!collection || syncTasks.get(collectionId)?.phase === 'running') return;
+  if (!collection) return;
+  if (syncTasks.get(collectionId)?.phase === 'running') {
+    notifyWorkspace('发布结束后即可删除本机作品集。');
+    return;
+  }
   closeCollectionSettings();
   closeSyncPanel();
   el['collection-delete-modal'].dataset.collectionId = collection.id;
@@ -2351,19 +2634,27 @@ function closeCollectionDeleteConfirmation() {
   document.body.classList.remove('modal-open');
 }
 
-el['collection-trigger'].addEventListener('click', () => {
-  const open = !el['collection-menu'].classList.contains('open');
-  if (!open) return closeCollectionMenu();
-  renderCollections();
-  el['collection-menu'].classList.add('open');
-  el['collection-menu'].setAttribute('aria-hidden', 'false');
-  el['collection-trigger'].setAttribute('aria-expanded', 'true');
-});
 el['collection-list'].addEventListener('click', event => {
   const option = event.target.closest('[data-collection-id]');
   if (option) switchCollection(option.dataset.collectionId);
 });
 el['collection-new'].addEventListener('click', () => openCollectionForm());
+document.querySelector('.collection-set-cover').addEventListener('click', () => {
+  const collection = activeCollection();
+  if (!photos[current]) return;
+  const previous = collection.coverPhotoId;
+  collection.coverPhotoId = photos[current].id;
+  try {
+    saveCollections(collections, activeCollectionId);
+  } catch {
+    collection.coverPhotoId = previous;
+    notifyWorkspace('封面未保存，请检查浏览器存储空间。', { error: true });
+    return;
+  }
+  closeCollectionSettings();
+  renderCollections();
+  notifyWorkspace('已设为作品集封面');
+});
 el['collection-settings-trigger'].addEventListener('click', openCollectionSettings);
 el['collection-settings-close'].addEventListener('click', closeCollectionSettings);
 document.querySelector('.collection-settings-backdrop').addEventListener('click', closeCollectionSettings);
@@ -2386,9 +2677,16 @@ document.querySelector('.collection-information').addEventListener('submit', eve
   const description = document.querySelector('#collection-information-description').value.trim();
   const collection = activeCollection();
   if (collection.name !== name || (collection.description || '') !== description) {
+    const previous = { name: collection.name, description: collection.description };
     Object.assign(collection, { name, description });
-    saveCollections(collections, activeCollectionId);
-      renderCollections();
+    try { saveCollections(collections, activeCollectionId); }
+    catch {
+      Object.assign(collection, previous);
+      notifyWorkspace('作品集信息未保存，请检查浏览器存储后重试。', { error: true });
+      return;
+    }
+    renderCollections({ refreshCovers: false });
+    notifyWorkspace('已保存作品集信息');
   }
   document.querySelector('.collection-information-back').click();
 });
@@ -2400,7 +2698,10 @@ el['collection-delete-confirm'].addEventListener('click', async () => {
   el['collection-delete-confirm'].disabled = true;
   try {
     closeCollectionDeleteConfirmation();
-    await deleteCollection(collectionId);
+    if (await deleteCollection(collectionId)) notifyWorkspace('已删除本机作品集');
+  } catch (error) {
+    console.error(error);
+    notifyWorkspace('作品集删除失败，请重试。', { error: true });
   } finally {
     el['collection-delete-confirm'].disabled = false;
   }
@@ -2414,38 +2715,49 @@ el['collection-form'].addEventListener('submit', async event => {
   const openEditorOnCreate = el['collection-form'].dataset.openEditorOnCreate === 'true';
   const collection = createCollection(name, displaySettings);
   collection.description = document.querySelector('#collection-description').value.trim();
+  try { saveCollections([...collections, collection], collection.id); }
+  catch {
+    notifyWorkspace('作品集未保存，请检查浏览器存储空间。', { error: true });
+    return;
+  }
   collections.push(collection);
-  saveCollections(collections, collection.id);
+  for (const field of searchFields) field.value = '';
   await switchCollection(collection.id, { empty: true });
   closeCollectionForm();
   if (openEditorOnCreate) openMobileEditor();
 });
 document.addEventListener('click', event => {
-  if (!event.target.closest('.collection-heading')) closeCollectionMenu();
   if (!event.target.closest('.canvas-info, .canvas-info-panel')) closeCanvasInfo();
-  if (!event.target.closest('.global-sync, .collection-sync, .collection-share, .canvas-sync-panel')) closeSyncPanel();
+  if (!event.target.closest('.global-sync, .collection-share, .canvas-sync-panel')) closeSyncPanel();
 });
 
 function showEmpty() {
   document.querySelector('.collection-sort').disabled = true;
+  photoSwitchToken++;
+  el.photo.onload = null;
   el.photo.removeAttribute('src');
   el.photo.classList.remove('ready', 'crop-pan', 'dragging', 'switching');
   el.photo.parentElement.classList.remove('expanded');
   el.photo.closest('.artboard').classList.remove('expanded-photo', 'feathered');
   carousel.reset();
   el.empty.hidden = false;
+  const caption = el.place.closest('.caption');
+  caption.hidden = el.place.hidden = el.coordinates.hidden = false;
+  caption.classList.remove('missing-location');
+  activeSlide.querySelector('.artboard').classList.remove('location-hidden');
   el.place.removeAttribute('title');
-  el.place.textContent = '选择一张照片';
-  el.coordinates.textContent = '照片不会离开你的设备';
+  el.place.textContent = '保存在本机';
+  el.coordinates.textContent = '发布时才会上传到云端';
   activeSlide.querySelector('.slot-top-left').innerHTML = '';
   activeSlide.querySelector('.slot-top-right').innerHTML = '';
-  activeSlide.querySelector('.slot-bottom-left').textContent = 'PHOTO ARCHIVE';
+  activeSlide.querySelector('.slot-bottom-left').textContent = '';
   activeSlide.querySelector('.slot-bottom-right').innerHTML = '';
   el['crop-mode-control'].hidden = true;
   el.photo.parentElement.classList.remove('expanded');
   el.photo.closest('.artboard').classList.remove('expanded-photo', 'feathered');
-  el['folio-nav'].hidden = false;
-  el['folio-nav'].innerHTML = '<button class="folio-segment empty-segment" type="button" aria-label="空白照片位置" disabled></button>';
+  photoBrowser.hidden = true;
+  el['folio-nav'].replaceChildren();
+  activeSlide.querySelector('.artboard').classList.add('is-empty');
   el['export-run'].disabled = true;
   el['delete-current'].disabled = true;
   el['canvas-lock'].disabled = true;
@@ -2454,19 +2766,11 @@ function showEmpty() {
   closeCanvasInfo();
 }
 
-let deleteConfirmTimer = null;
-function resetDeleteConfirmation() {
-  clearTimeout(deleteConfirmTimer);
-  deleteConfirmTimer = null;
-  el['delete-current'].classList.remove('confirming');
-  el['delete-current'].setAttribute('aria-label', '关闭并删除当前照片');
-}
-
 function openDeleteModal() {
   el['delete-modal'].classList.add('open');
   el['delete-modal'].setAttribute('aria-hidden', 'false');
   document.body.classList.add('modal-open');
-  requestAnimationFrame(() => el['delete-modal-confirm'].focus());
+  requestAnimationFrame(() => el['delete-modal-cancel'].focus());
 }
 
 function closeDeleteModal() {
@@ -2478,39 +2782,35 @@ function closeDeleteModal() {
 async function deleteCurrentPhoto() {
   const item = photos[current];
   if (!item) return;
-  URL.revokeObjectURL(item.url);
-  photos.splice(current, 1);
-  await removePhoto(item.id);
+  const albumId = activeCollectionId;
+  try { await removePhoto(item.id); }
+  catch (error) {
+    console.error(error);
+    notifyWorkspace('照片删除失败，请重试。', { error: true });
+    return;
+  }
+  if (albumId !== activeCollectionId) {
+    renderCollections();
+    return;
+  }
+  const selected = photos[current];
+  releasePhotoPreview(photos.find(photo => photo.id === item.id));
+  photos = photos.filter(photo => photo.id !== item.id);
+  if (selected !== item) current = Math.max(0, photos.indexOf(selected));
+  notifyWorkspace('已删除本机照片');
   renderCollections();
   if (!photos.length) showEmpty();
   else show(Math.min(current, photos.length - 1));
 }
 
-el['delete-current'].addEventListener('click', async () => {
-  const item = photos[current];
-  if (!item) return;
-  if (window.matchMedia('(max-width: 860px)').matches) {
-    resetDeleteConfirmation();
-    openDeleteModal();
-    return;
-  }
-  if (!el['delete-current'].classList.contains('confirming')) {
-    el['delete-current'].classList.add('confirming');
-    el['delete-current'].setAttribute('aria-label', '再次点击确认删除当前照片');
-    deleteConfirmTimer = setTimeout(resetDeleteConfirmation, 5000);
-    return;
-  }
-  resetDeleteConfirmation();
-  await deleteCurrentPhoto();
+el['delete-current'].addEventListener('click', () => {
+  if (photos[current]) openDeleteModal();
 });
 el['delete-modal-cancel'].addEventListener('click', closeDeleteModal);
 document.querySelector('.delete-modal-backdrop').addEventListener('click', closeDeleteModal);
 el['delete-modal-confirm'].addEventListener('click', async () => {
   closeDeleteModal();
   await deleteCurrentPhoto();
-});
-document.addEventListener('click', event => {
-  if (!event.target.closest('.canvas-delete')) resetDeleteConfirmation();
 });
 
 function loadImage(src) {
@@ -2522,19 +2822,28 @@ function canvasBlob(canvas) {
 }
 
 function exportTypography(canvasWidth) {
-  const artboard = document.querySelector('.artboard');
+  const artboard = activeSlide.querySelector('.artboard');
   const scale = canvasWidth / Math.max(1, artboard.getBoundingClientRect().width);
   const rootRem = parseFloat(getComputedStyle(document.documentElement).fontSize) * scale;
   const metrics = selector => {
-    const style = getComputedStyle(document.querySelector(selector));
+    const existing = artboard.querySelector(selector);
+    const sample = existing || document.createElement('span');
+    if (!existing) {
+      sample.className = selector.slice(1);
+      sample.style.position = 'absolute';
+      artboard.append(sample);
+    }
+    const style = getComputedStyle(sample);
     const size = parseFloat(style.fontSize) * scale;
-    return {
+    const result = {
       size,
       spacing: parseFloat(style.letterSpacing) * scale || 0,
       weight: style.fontWeight,
       lineHeight: (parseFloat(style.lineHeight) * scale) || size * 1.2,
       marginTop: parseFloat(style.marginTop) * scale || 0,
     };
+    if (!existing) sample.remove();
+    return result;
   };
   return {
     label: metrics('.technical-label'),
@@ -2546,26 +2855,25 @@ function exportTypography(canvasWidth) {
   };
 }
 
-async function renderExport(item, index) {
-  const qrUrl = displaySettings.logoShareQr && activeCollection().sharePath ? await prepareShareQr(activeCollection().sharePath) : '';
+async function renderExport(item, index, { settings, total, sharePath, logoSource, type }) {
+  const qrUrl = settings.logoShareQr && sharePath ? await prepareShareQr(sharePath) : '';
   const qrImage = qrUrl ? await loadImage(qrUrl) : null;
   const canvas = document.createElement('canvas');
   canvas.width = 2160;
   canvas.height = 2880;
   const ctx = canvas.getContext('2d');
-  const type = exportTypography(canvas.width);
   ctx.fillStyle = '#f5f3ed';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   const edge = 180;
-  const exportLocation = locationContent(item);
-  const exportPlaceVisible = displaySettings.locationVisible !== false
-    && locationModeShowsPlace() && exportLocation.hasPlace;
-  const exportCoordinatesVisible = displaySettings.locationVisible !== false
-    && locationModeShowsCoordinates() && exportLocation.hasCoordinates;
+  const exportLocation = locationContent(item, settings);
+  const exportPlaceVisible = settings.locationVisible !== false
+    && locationModeShowsPlace(settings) && exportLocation.hasPlace;
+  const exportCoordinatesVisible = settings.locationVisible !== false
+    && locationModeShowsCoordinates(settings) && exportLocation.hasCoordinates;
   const locationHidden = !exportPlaceVisible && !exportCoordinatesVisible;
   const topSlotLines = ['topLeft', 'topRight'].map(slot => {
-    const data = slotData(displaySettings[slot], item, index, photos.length, displaySettings, fmt, slot);
+    const data = slotData(settings[slot], item, index, total, settings, fmt, slot);
     return data.type === 'hidden' || data.type === 'logo' || data.missing ? 0 : data.lines.length;
   });
   const extraTopLines = Math.max(0, Math.max(...topSlotLines) - 1);
@@ -2602,7 +2910,7 @@ async function renderExport(item, index) {
 
   if (expanded) {
     const hasTopInformation = ['topLeft', 'topRight'].some(slot => {
-      const data = slotData(displaySettings[slot], item, index, photos.length, displaySettings, fmt, slot);
+      const data = slotData(settings[slot], item, index, total, settings, fmt, slot);
       return data.type !== 'hidden' && !data.missing;
     });
     if (hasTopInformation) {
@@ -2625,9 +2933,9 @@ async function renderExport(item, index) {
     }
   }
 
-  const logo = await loadImage(selectedLogoUrl(displaySettings));
-  const topLeftData = slotData(displaySettings.topLeft, item, index, photos.length, displaySettings, fmt, 'topLeft');
-  const topRightData = slotData(displaySettings.topRight, item, index, photos.length, displaySettings, fmt, 'topRight');
+  const logo = await loadImage(logoSource);
+  const topLeftData = slotData(settings.topLeft, item, index, total, settings, fmt, 'topLeft');
+  const topRightData = slotData(settings.topRight, item, index, total, settings, fmt, 'topRight');
   const topLeftVisible = topLeftData.type !== 'hidden' && !topLeftData.missing;
   const topRightVisible = topRightData.type !== 'hidden' && !topRightData.missing;
   const singleTopSlot = topLeftVisible !== topRightVisible;
@@ -2652,7 +2960,7 @@ async function renderExport(item, index) {
     ctx.fillText(`${text.slice(0, low)}…`, x, y);
   };
   const drawSlot = (slot, contentType) => {
-    const data = slotData(contentType, item, index, photos.length, displaySettings, fmt, slot);
+    const data = slotData(contentType, item, index, total, settings, fmt, slot);
     if (data.type === 'hidden' || data.missing) return;
     const top = slot.startsWith('top');
     const right = slot.endsWith('Right');
@@ -2691,7 +2999,7 @@ async function renderExport(item, index) {
     const firstLineY = labelY + type.label.size * .45 + metric.size;
     data.lines.forEach((line, lineIndex) => drawFittedText(line, x, firstLineY + lineIndex * metric.lineHeight, maxWidth));
   };
-  for (const slot of SLOT_KEYS) drawSlot(slot, displaySettings[slot]);
+  for (const slot of SLOT_KEYS) drawSlot(slot, settings[slot]);
 
   if (!locationHidden) {
     const { place: placeText, coordinates: coordinateText } = exportLocation;
@@ -2774,7 +3082,10 @@ function setExportMenu(open) {
 }
 
 el['export-run'].addEventListener('click', () => {
-  if (!exportBusy) setExportMenu(!el['export-menu'].classList.contains('open'));
+  if (exportBusy) return;
+  const open = !el['export-menu'].classList.contains('open');
+  setExportMenu(open);
+  if (open) el['export-menu'].querySelector('button')?.focus();
 });
 el['export-menu'].addEventListener('click', async event => {
   const option = event.target.closest('.export-option');
@@ -2785,15 +3096,16 @@ el['export-menu'].addEventListener('click', async event => {
   el['export-run'].disabled = true;
   el['export-run'].classList.add('busy');
   try {
-    if (option.dataset.export === 'current') await exportCurrentPhoto();
-    else await exportAllPhotos();
+    await exportSelection(option.dataset.export === 'all');
+    notifyWorkspace('已生成下载文件');
   } catch (error) {
     console.error(error);
+    notifyWorkspace('导出失败，请重试。若照片较多，可以先导出单张。', { error: true });
     el['export-run'].classList.add('failed');
     setTimeout(() => el['export-run'].classList.remove('failed'), 1400);
   } finally {
     exportBusy = false;
-    el['export-run'].disabled = false;
+    el['export-run'].disabled = !photos.length;
     el['export-run'].classList.remove('busy');
   }
 });
@@ -2801,61 +3113,102 @@ document.addEventListener('click', event => {
   if (!event.target.closest('.export-split')) setExportMenu(false);
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') setExportMenu(false);
+  if (!el['export-menu'].classList.contains('open')) return;
+  if (event.key === 'Escape') {
+    setExportMenu(false);
+    el['export-run'].focus();
+  } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    event.preventDefault();
+    const options = [...el['export-menu'].querySelectorAll('button')];
+    const index = options.indexOf(document.activeElement);
+    options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]?.focus();
+  }
 });
 
-async function exportCurrentPhoto() {
-  const item = photos[current];
-  if (!item) return;
-  try { downloadBlob(await renderExport(item, current), `${safeName(item.file.name)}-jyonn.png`); }
-  catch (error) { console.error(error); throw error; }
+async function exportSelection(all) {
+  const album = activeCollection();
+  const settings = cloneDisplaySettings(displaySettings);
+  const customLogo = settings.customLogoEnabled && customLogos.find(logo => logo.id === settings.customLogoId);
+  const exportLogo = customLogo ? URL.createObjectURL(customLogo.blob) : '';
+  const options = { settings, total: photos.length, sharePath: album.sharePath, logoSource: exportLogo || logoUrl, type: exportTypography(2160) };
+  const selection = (all ? photos.map((item, index) => ({ item, index })) : [{ item: photos[current], index: current }])
+    .map(({ item, index }) => ({ item: structuredClone(item), index }));
+  const files = [];
+  try {
+    for (const [position, { item, index }] of selection.entries()) {
+      notifyWorkspace(all ? `正在导出 · ${position + 1} / ${selection.length}` : '正在导出当前照片…', { pending: true });
+      const preview = await createPreview(item.file);
+      const url = URL.createObjectURL(preview);
+      let blob;
+      try { blob = await renderExport({ ...item, url }, index, options); }
+      finally { URL.revokeObjectURL(url); }
+      const name = `${safeName(item.file.name)}-stillfolio.png`;
+      if (!all) return downloadBlob(blob, name);
+      files.push({ name: `${String(position + 1).padStart(2, '0')}-${name}`, data: new Uint8Array(await blob.arrayBuffer()) });
+    }
+    downloadBlob(zipFiles(files), `${safeName(album.name)}-stillfolio.zip`);
+  } finally {
+    if (exportLogo) URL.revokeObjectURL(exportLogo);
+    if (workspaceStatus.textContent.startsWith('正在导出')) notifyWorkspace('');
+  }
 }
 
-async function exportAllPhotos() {
-  if (!photos.length) return;
-  const files = [];
-  for (let i = 0; i < photos.length; i++) {
-    const blob = await renderExport(photos[i], i);
-    files.push({ name: `${String(i + 1).padStart(2, '0')}-${safeName(photos[i].file.name)}.png`, data: new Uint8Array(await blob.arrayBuffer()) });
-  }
-  downloadBlob(zipFiles(files), 'jyonn-photo-archive.zip');
+function releasePhotoPreview(item) {
+  if (!item) return;
+  URL.revokeObjectURL(item.url);
+  if (item.thumbnailUrl) URL.revokeObjectURL(item.thumbnailUrl);
 }
 
 async function restoreArchive(selectedId) {
-  photos.forEach(item => URL.revokeObjectURL(item.url));
+  photos.forEach(releasePhotoPreview);
   photos = [];
   const revision = ++archiveLoadRevision;
   const collectionId = activeCollectionId;
   applyService(geoService, { persist: false, resolvePlace: false });
   showEmpty();
+  el.place.textContent = '正在读取本机相册…';
+  el.coordinates.textContent = '';
   try {
-    const records = await loadPhotos();
+    const records = await loadPhotos(collectionId);
     if (revision !== archiveLoadRevision || collectionId !== activeCollectionId) return;
-    const activeRecords = applyPhotoOrder(records.filter(record => record.collectionId === collectionId && !record.cloudDeleted), activeCollection().photoOrder);
+    const activeRecords = applyPhotoOrder(records.filter(record => !record.cloudDeleted), activeCollection().photoOrder);
     const restored = [];
+    let unreadable = 0;
     for (const record of activeRecords) {
       let preview;
       try {
         preview = await createPreview(record.file);
       } catch (error) {
         console.error(`无法恢复 ${record.file?.name || record.id}`, error);
+        unreadable++;
         continue;
       }
       record.url = URL.createObjectURL(preview);
       if (revision !== archiveLoadRevision || collectionId !== activeCollectionId) {
         URL.revokeObjectURL(record.url);
-        restored.forEach(item => URL.revokeObjectURL(item.url));
+        restored.forEach(releasePhotoPreview);
         return;
       }
+      record.exif ||= {};
+      record.places ||= {};
+      record.placeEditedByService ||= {};
+      if (record.thumbnail) record.thumbnailUrl = URL.createObjectURL(record.thumbnail);
       normalizeCrop(record);
       restored.push(record);
     }
+    if (revision !== archiveLoadRevision) {
+      restored.forEach(releasePhotoPreview);
+      return;
+    }
     photos = restored;
     if (photos.length) show(Math.max(0, photos.findIndex(item => item.id === selectedId)));
+    else showEmpty();
+    if (unreadable) notifyWorkspace(`${unreadable} 张照片暂时无法打开，原文件已保留。`, { error: true });
   } catch (error) {
+    if (revision !== archiveLoadRevision) return;
     console.error('无法恢复本地照片缓存', error);
-    el.place.textContent = '无法读取本地作品集';
-    el.coordinates.textContent = '请刷新页面重试，现有数据不会被覆盖';
+    el.place.textContent = '无法读取本机作品集';
+    el.coordinates.textContent = error.message || '请刷新页面后重试';
   }
 }
 
@@ -2898,14 +3251,20 @@ document.querySelectorAll('.sermo-login').forEach(button => button.addEventListe
   const label = button.textContent;
   button.textContent = '正在前往友间…';
   if (note) note.hidden = true;
-  try { await startSermoLogin({returnEditor: !shell.classList.contains('mobile-library-open')}); }
-  catch (error) {
+  try {
+    if (cloudSignInIntent) sessionStorage.setItem(cloudIntentKey, JSON.stringify({ ...cloudSignInIntent, startedAt: Date.now() }));
+    else sessionStorage.removeItem(cloudIntentKey);
+    await startSermoLogin({ returnEditor: !shell.classList.contains('mobile-library-open') });
+  } catch (error) {
+    sessionStorage.removeItem(cloudIntentKey);
     if (note) { note.textContent = error.message || '无法连接授权服务，请稍后重试'; note.hidden = false; }
     button.disabled = false; button.textContent = label;
   }
 }));
 window.addEventListener('pageshow', event => {
-  if (event.persisted) document.querySelectorAll('.sermo-login').forEach(button => { button.disabled = false; button.textContent = '使用友间登录'; });
+  if (!event.persisted) return;
+  sessionStorage.removeItem(cloudIntentKey);
+  document.querySelectorAll('.sermo-login').forEach(button => { button.disabled = false; button.textContent = '使用友间登录'; });
 });
 renderCollections();
 restoreCustomAssets().then(restoreArchive);
@@ -2913,6 +3272,12 @@ restoreAccount().then(user => {
   const returnEditor = sessionStorage.getItem('stillfolio-sermo-return-editor') === 'true';
   sessionStorage.removeItem('stillfolio-sermo-return-editor');
   if (user && returnEditor && mobileViewport.matches) openMobileEditor();
+  let intent;
+  try { intent = JSON.parse(sessionStorage.getItem(cloudIntentKey)); } catch {}
+  sessionStorage.removeItem(cloudIntentKey);
+  if (!user || !intent || Date.now() - intent.startedAt > 300000) return;
+  if (intent.mode === 'library') openSyncPanel(activeCollectionId, 'global');
+  if (intent.mode === 'publish' && intent.collectionId === activeCollectionId) requestCollectionSync(intent.collectionId);
 });
 
 window.addEventListener('online', async () => {

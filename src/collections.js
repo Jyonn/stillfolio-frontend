@@ -42,7 +42,7 @@ export function loadCollectionState(fallbackSettings) {
     }
   } catch { /* Invalid local data falls back to a new local workspace. */ }
 
-  const initial = createCollection('光抵达的地方', fallbackSettings, 'default');
+  const initial = createCollection('我的第一本相册', fallbackSettings, 'default');
   return { collections: [initial], activeId: initial.id };
 }
 

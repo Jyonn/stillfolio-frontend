@@ -8,10 +8,10 @@ import { apiUrl } from './api-origin.js';
 import { PageFlip } from 'page-flip';
 import { prepareShareQr } from './logo-display.js';
 import './share-album.css';
+import { createPhotoPreview } from './photo-file.js';
 import {applyPhotoOrder} from './photo-order.js';
 
 const app = document.querySelector('#app');
-const SHARE_IMAGE_CACHE = 'stillfolio-share-images-v1';
 const EMPTY_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
 const sharedImageUrls = new Map();
 const sharedImageRequests = new Map();
@@ -21,7 +21,7 @@ async function sharedLogoUrl(asset) {
   if (!asset?.content_url) return '';
   const url = new URL(apiUrl(asset.content_url), window.location.origin);
   url.searchParams.set('v', asset.updated_at || asset.id);
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error('自定义 LOGO 加载失败');
   return URL.createObjectURL(await response.blob());
 }
@@ -42,19 +42,14 @@ function sharedImageRequest(photo, variant) {
   return url.href;
 }
 
-async function cachedSharedBlob(photo, variant) {
+async function fetchSharedBlob(photo, variant) {
   const cacheKey = `${photo.id}:${photo.updated_at}:${variant}`;
   if (sharedImageFetches.has(cacheKey)) return sharedImageFetches.get(cacheKey);
   const task = (async () => {
-    const requestUrl = sharedImageRequest(photo, variant);
-    const cache = 'caches' in window ? await caches.open(SHARE_IMAGE_CACHE) : null;
-    let response = cache ? await cache.match(requestUrl) : null;
-    if (!response) {
-      response = await fetch(requestUrl);
-      if (!response.ok) throw new Error('照片加载失败');
-      if (cache) await cache.put(requestUrl, response.clone());
-    }
-    return response.blob();
+    const response = await fetch(sharedImageRequest(photo, variant), { signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw new Error('照片加载失败');
+    const blob = await response.blob();
+    return variant === 'full' ? createPhotoPreview(blob, photo.file.name) : blob;
   })().finally(() => sharedImageFetches.delete(cacheKey));
   sharedImageFetches.set(cacheKey, task);
   return task;
@@ -65,7 +60,7 @@ async function cachedSharedImage(photo, variant) {
   if (sharedImageUrls.has(cacheKey)) return sharedImageUrls.get(cacheKey);
   if (sharedImageRequests.has(cacheKey)) return sharedImageRequests.get(cacheKey);
   const task = (async () => {
-    const url = URL.createObjectURL(await cachedSharedBlob(photo, variant));
+    const url = URL.createObjectURL(await fetchSharedBlob(photo, variant));
     sharedImageUrls.set(cacheKey, url);
     return url;
   })().finally(() => sharedImageRequests.delete(cacheKey));
@@ -74,13 +69,8 @@ async function cachedSharedImage(photo, variant) {
 }
 
 function loadImageElement(image, url) {
-  return new Promise((resolve, reject) => {
-    const done = () => resolve();
-    image.addEventListener('load', done, { once: true });
-    image.addEventListener('error', reject, { once: true });
-    image.src = url;
-    if (image.complete && image.naturalWidth) resolve();
-  });
+  image.src = url;
+  return image.decode();
 }
 
 function safeName(name = 'photograph') {
@@ -104,12 +94,16 @@ export async function renderSharedCollection(token) {
   try {
     const response = await fetch(apiUrl(`/api/v1/sync/share/${encodeURIComponent(token)}`));
     const collection = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(collection.detail || '无法打开这个作品集');
+    if (!response.ok) {
+      throw new Error(response.status === 404 ? '该分享链接已失效或被撤销。' : '作品集暂时无法加载，请重试。');
+    }
     const photos = applyPhotoOrder(Array.isArray(collection.photos) ? collection.photos : [], collection.photo_order, asset => asset.source_id).map(photoRecord);
-    const customLogoUrl = await sharedLogoUrl(collection.custom_logo).catch(() => '');
-    const qrUrl = collection.display_settings?.logoShareQr ? await prepareShareQr(`/share/${token}`) : '';
     const owner = collection.owner;
-    const avatarUrl = owner?.avatar ? await sharedLogoUrl(owner.avatar).catch(() => '') : '';
+    const [customLogoUrl, avatarUrl] = await Promise.all([
+      sharedLogoUrl(collection.custom_logo).catch(() => ''),
+      sharedLogoUrl(owner?.avatar).catch(() => ''),
+    ]);
+    const qrUrl = collection.display_settings?.logoShareQr ? await prepareShareQr(`/share/${token}`) : '';
     const avatarIndex = Math.max(0, Math.min(35, Number(owner?.avatar_value) || 0));
     const authorMarkup = owner ? `<div class="album-author"><span class="album-author-avatar${avatarUrl ? ' custom-avatar' : ' avatar-sprite'}" style="${avatarUrl ? `background-image:url('${avatarUrl}')` : `--avatar-column:${avatarIndex % 6};--avatar-row:${Math.floor(avatarIndex / 6)}`}"></span><span>${escapeHtml(owner.nickname)}</span></div>` : '';
     document.title = `${collection.name} · 留幅 STILLFOLIO`;
@@ -120,9 +114,9 @@ export async function renderSharedCollection(token) {
       <section class="album-stage shared-artboard-wrap canvas-locked" aria-label="共享作品集画布"><div class="album-book"></div></section>
       <nav class="album-navigation shared-controls" aria-label="画布操作">
         <button class="album-prev" aria-label="上一张">←</button><output class="album-counter" aria-live="polite"></output><button class="album-next" aria-label="下一张">→</button>
-        <button class="shared-autoplay" aria-label="暂停自动轮播" aria-pressed="true"><svg class="pause-icon" viewBox="0 0 24 24"><path d="M9 7v10M15 7v10"/></svg><svg class="play-icon" viewBox="0 0 24 24"><path d="m9 7 8 5-8 5z"/></svg></button>
-        <button class="shared-download" aria-label="下载当前画布"><svg viewBox="0 0 24 24"><path d="M12 4v12m-4-4 4 4 4-4M5 20h14"/></svg></button>
-      </nav><p class="album-status" role="status"></p>
+        <button class="shared-autoplay" aria-label="开始幻灯片播放" aria-pressed="false"><svg class="pause-icon" viewBox="0 0 24 24"><path d="M9 7v10M15 7v10"/></svg><svg class="play-icon" viewBox="0 0 24 24"><path d="m9 7 8 5-8 5z"/></svg></button>
+        <button class="shared-download" title="保存当前画布" aria-label="保存当前画布"><svg viewBox="0 0 24 24"><path d="M12 4v12m-4-4 4 4 4-4M5 20h14"/></svg></button>
+      </nav><div class="album-feedback"><p class="album-status" role="status"></p><button type="button" class="album-retry" hidden>重新加载</button></div>
     </main>`;
     const host = app.querySelector('.album-book');
     const stage = app.querySelector('.album-stage');
@@ -133,8 +127,9 @@ export async function renderSharedCollection(token) {
     const download = app.querySelector('.shared-download');
     const counter = app.querySelector('.album-counter');
     const status = app.querySelector('.album-status');
-    let current = 0, book = null, timer = 0, preloadRevision = 0;
-    let exporting = false, flipping = false, playing = photos.length > 1;
+    const retry = app.querySelector('.album-retry');
+    let current = 0, book = null, timer = 0, bookWidth = 0;
+    let exporting = false, flipping = false, playing = false;
     const loaded = new Set();
     const loading = new Map();
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -174,7 +169,7 @@ export async function renderSharedCollection(token) {
     function pruneImages() {
       if (flipping || exporting) return;
       const keep = new Set([current - 1, current, current + 1]);
-      if (current === photos.length - 1) keep.add(0);
+      if (playing && current === photos.length - 1) keep.add(0);
       for (const index of loaded) {
         if (keep.has(index)) continue;
         pages[index].querySelector('.preview-photo').src = EMPTY_IMAGE;
@@ -192,7 +187,7 @@ export async function renderSharedCollection(token) {
       app.querySelector('.shared-album').classList.toggle('exporting', exporting);
       controls.classList.toggle('playing', playing && !exporting && !flipping);
       autoplay.setAttribute('aria-pressed', String(playing));
-      autoplay.setAttribute('aria-label', playing ? '暂停自动轮播' : '继续自动轮播');
+      autoplay.setAttribute('aria-label', playing ? '暂停幻灯片播放' : '开始幻灯片播放');
       previous.disabled = exporting || flipping || current === 0;
       next.disabled = exporting || flipping || current >= photos.length - 1;
       download.disabled = exporting || flipping || !photos.length;
@@ -201,7 +196,7 @@ export async function renderSharedCollection(token) {
     }
     function schedule() {
       clearTimeout(timer);
-      if (!playing || exporting || flipping || document.hidden || photos.length < 2) return;
+      if (!playing || exporting || flipping || !retry.hidden || document.hidden || photos.length < 2) return;
       timer = window.setTimeout(() => go(current === photos.length - 1 ? 0 : current + 1), 5000);
     }
     async function hydrate(index) {
@@ -234,41 +229,45 @@ export async function renderSharedCollection(token) {
       loading.set(index, task);
       return task;
     }
-    async function preloadFollowing(start, revision) {
-      for (let offset = 1; offset < photos.length; offset++) {
-        if (revision !== preloadRevision) return;
-        const photo = photos[(start + offset) % photos.length];
-        try {
-          await cachedSharedBlob(photo, 'thumbnail');
-          if (revision !== preloadRevision) return;
-          await cachedSharedBlob(photo, 'full');
-        } catch (error) { console.warn('预加载共享照片失败', error); }
-      }
-    }
     async function prepareCurrent() {
       const index = current;
-      const revision = ++preloadRevision;
-      try { await hydrate(index); } catch { status.textContent = '照片加载失败，请重试或切换下一张'; }
-      if (index !== current) return;
-      layoutPage(index);
-      // Adjacent pages are ready before a turn; the rest are cached sequentially.
-      [index - 1, index + 1].filter(i => i >= 0 && i < photos.length).forEach(i => hydrate(i).catch(() => {}));
-      preloadFollowing(index, revision);
-      schedule();
+      retry.hidden = true;
+      if (!loaded.has(index)) status.textContent = '正在加载照片…';
+      try {
+        await hydrate(index);
+        if (index !== current) return;
+        status.textContent = '';
+        layoutPage(index);
+        const neighbour = index + 1 < photos.length ? index + 1 : playing ? 0 : index - 1;
+        if (neighbour >= 0 && neighbour !== index) hydrate(neighbour).then(pruneImages).catch(() => {});
+        pruneImages();
+        schedule();
+      } catch {
+        if (index !== current) return;
+        status.textContent = '照片加载失败';
+        retry.hidden = false;
+      }
     }
+    retry.addEventListener('click', prepareCurrent);
     function buildBook() {
+      if (!photos.length) {
+        host.innerHTML = '<div class="shared-empty">这个作品集还没有照片。</div>';
+        controls.hidden = true;
+        return;
+      }
+      const available = stage.getBoundingClientRect();
+      const width = Math.max(1, Math.floor(Math.min(available.width - 10, available.height * .75 - 4, 660)));
+      if (width === bookWidth && book) return;
+      bookWidth = width;
       clearTimeout(timer);
       book?.destroy();
       stage.appendChild(host);
       host.replaceChildren(...pages);
-      if (!photos.length) { host.innerHTML = '<div class="shared-empty">这个作品集还没有照片。</div>'; updateControls(); return; }
-      const available = stage.getBoundingClientRect();
-      const width = Math.max(1, Math.min(available.width - 32, available.height * .75 - 12, 600));
       host.style.width = `${width}px`;
       host.style.height = `${width * 4 / 3}px`;
       book = new PageFlip(host, {width, height: width * 4 / 3, size: 'fixed', startPage: current, autoSize: false, usePortrait: true, flippingTime: 850, maxShadowOpacity: .25, mobileScrollSupport: true, useMouseEvents: !exporting && !reducedMotion.matches, showPageCorners: false});
       book.loadFromHTML(pages);
-      pages.forEach((_, index) => layoutPage(index));
+      for (const index of loaded) layoutPage(index);
       book.on('changeState', event => {
         flipping = event.data !== 'read';
         updateControls();
@@ -291,7 +290,12 @@ export async function renderSharedCollection(token) {
     }
     previous.addEventListener('click', () => go(current - 1));
     next.addEventListener('click', () => go(current + 1));
-    autoplay.addEventListener('click', () => { playing = !playing; updateControls(); schedule(); });
+    autoplay.addEventListener('click', () => {
+      playing = !playing;
+      updateControls();
+      if (playing) prepareCurrent();
+      else schedule();
+    });
     download.addEventListener('click', async () => {
       if (exporting || flipping || !photos.length) return;
       const index = current, photo = photos[index];
@@ -326,6 +330,7 @@ export async function renderSharedCollection(token) {
       }
     });
     document.addEventListener('keydown', event => {
+      if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
       if (event.key === 'ArrowLeft') { event.preventDefault(); go(current - 1); }
       if (event.key === 'ArrowRight') { event.preventDefault(); go(current + 1); }
     });
@@ -337,6 +342,14 @@ export async function renderSharedCollection(token) {
     }).observe(stage);
     buildBook();
   } catch (error) {
-    app.innerHTML = `<main class="shared-error"><img src="${brandLogoUrl}" alt="留幅 STILLFOLIO"><p>无法打开作品集</p><small>${escapeHtml(error.message)}</small><a href="/">返回留幅</a></main>`;
+    const message = !navigator.onLine ? '当前离线，联网后即可打开分享链接。'
+      : error instanceof TypeError || ['TimeoutError', 'AbortError'].includes(error.name)
+        ? '连接暂时不可用，请检查网络后重试。'
+        : error.message;
+    app.innerHTML = `<main class="shared-error"><img src="${brandLogoUrl}" alt="留幅">
+      <h1>无法打开作品集</h1><p>${escapeHtml(message)}</p>
+      <div><button type="button">重试</button><a href="/">返回留幅</a></div>
+    </main>`;
+    app.querySelector('.shared-error button').addEventListener('click', () => renderSharedCollection(token), { once: true });
   }
 }
